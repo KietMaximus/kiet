@@ -29,7 +29,9 @@ local Config = {
     WebhookUrl = "",
     TweenSpeed = 75,
     ScanDelay = 5,
-    HopDelay = 6
+    HopDelay = 6,
+    ToggleKey = "RightControl", -- Phím tắt mặc định: Ctrl phải
+    ToggleImageId = "" -- Dán ID ảnh/Decal Roblox của bạn vào đây (hoặc chỉnh trực tiếp trong tab MISC)
 }
 
 -- Dữ liệu thống kê (tự lưu qua các lần Hop Server)
@@ -54,6 +56,12 @@ local function loadConfig()
             if type(data.AutoKill) == "boolean" then Config.AutoKill = data.AutoKill end
             if type(data.WebhookEnabled) == "boolean" then Config.WebhookEnabled = data.WebhookEnabled end
             if type(data.WebhookUrl) == "string" then Config.WebhookUrl = data.WebhookUrl end
+            if type(data.ToggleKey) == "string" and Enum.KeyCode[data.ToggleKey] then
+                Config.ToggleKey = data.ToggleKey
+            end
+            if type(data.ToggleImageId) == "string" then
+                Config.ToggleImageId = data.ToggleImageId
+            end
             if type(data.TweenSpeed) == "number" then
                 Config.TweenSpeed = math.clamp(data.TweenSpeed, MIN_SPEED, MAX_SPEED)
             end
@@ -787,7 +795,7 @@ local function saveVisitedServer(jobId)
     end
 end
 
--- ================= TẠO GIAO DIỆN MENU =================
+-- ================= TẠO GIAO DIỆN PHONG CÁCH BEEHUB (NÂU MẬT ONG & VÀNG) =================
 local guiParent = (gethui and gethui()) or game:GetService("CoreGui")
 local oldGui = guiParent:FindFirstChild("ViciousHopMenu")
 if oldGui then oldGui:Destroy() end
@@ -800,132 +808,307 @@ if not okParent then
     ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 end
 
+-- Bảng màu BEEHUB Honey & Gold
+local C_BG_DARK      = Color3.fromRGB(34, 24, 14)
+local C_BG_PANEL     = Color3.fromRGB(46, 33, 20)
+local C_BG_CARD      = Color3.fromRGB(58, 42, 25)
+local C_GOLD_BRIGHT  = Color3.fromRGB(255, 210, 68)
+local C_GOLD_BORDER  = Color3.fromRGB(168, 128, 62)
+local C_GOLD_ACTIVE  = Color3.fromRGB(122, 84, 34)
+local C_TEXT_WHITE   = Color3.fromRGB(255, 248, 232)
+local C_TEXT_MUTED   = Color3.fromRGB(215, 192, 152)
+local C_ON_GREEN     = Color3.fromRGB(92, 204, 88)
+local C_OFF_AMBER    = Color3.fromRGB(185, 134, 52)
+local C_BTN_GREEN    = Color3.fromRGB(72, 185, 76)
+local C_BTN_ORANGE   = Color3.fromRGB(218, 152, 48)
+local C_BTN_RED      = Color3.fromRGB(218, 72, 64)
+
+local FULL_WIDTH  = 580
+local FULL_HEIGHT = 365
+
 local MainFrame = Instance.new("Frame")
 MainFrame.Name = "MainFrame"
-MainFrame.Size = UDim2.new(0, 310, 0, 680)
-MainFrame.Position = UDim2.new(0.5, -155, 0.03, 0)
-MainFrame.BackgroundColor3 = Color3.fromRGB(24, 26, 33)
+MainFrame.Size = UDim2.new(0, FULL_WIDTH, 0, FULL_HEIGHT)
+MainFrame.Position = UDim2.new(0.5, -FULL_WIDTH / 2, 0.5, -FULL_HEIGHT / 2)
+MainFrame.BackgroundColor3 = C_BG_DARK
 MainFrame.BorderSizePixel = 0
 MainFrame.Active = true
+MainFrame.ClipsDescendants = true
 MainFrame.Parent = ScreenGui
 
-Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 10)
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 14)
+
+local MainGrad = Instance.new("UIGradient")
+MainGrad.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(52, 37, 21)),
+    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(36, 25, 14)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(28, 19, 11))
+})
+MainGrad.Rotation = 90
+MainGrad.Parent = MainFrame
+
 local MainStroke = Instance.new("UIStroke")
-MainStroke.Color = Color3.fromRGB(65, 130, 255)
-MainStroke.Thickness = 1.5
+MainStroke.Color = C_GOLD_BORDER
+MainStroke.Thickness = 2
 MainStroke.Parent = MainFrame
 
--- Thanh tiêu đề
-local TopBar = Instance.new("Frame")
-TopBar.Size = UDim2.new(1, 0, 0, 36)
-TopBar.BackgroundColor3 = Color3.fromRGB(32, 36, 46)
-TopBar.BorderSizePixel = 0
-TopBar.Parent = MainFrame
-Instance.new("UICorner", TopBar).CornerRadius = UDim.new(0, 10)
+-- ================= Ô TRÒN AVATAR + CHỮ "Kiet Maximus" BÊN NGOÀI HUB =================
+local FloatingWidget = Instance.new("Frame")
+FloatingWidget.Name = "FloatingToggleWidget"
+FloatingWidget.Size = UDim2.new(0, 96, 0, 76)
+FloatingWidget.Position = UDim2.new(0, 16, 0.5, -38)
+FloatingWidget.BackgroundTransparency = 1
+FloatingWidget.ZIndex = 20
+FloatingWidget.Parent = ScreenGui
 
-local Title = Instance.new("TextLabel")
-Title.Size = UDim2.new(1, -76, 1, 0)
-Title.Position = UDim2.new(0, 12, 0, 0)
-Title.BackgroundTransparency = 1
-Title.Text = "🐝 VICIOUS HOP TKIET MAXIMUS"
-Title.TextColor3 = Color3.fromRGB(255, 255, 255)
-Title.Font = Enum.Font.GothamBold
-Title.TextSize = 13
-Title.TextXAlignment = Enum.TextXAlignment.Left
-Title.Parent = TopBar
+local FloatingCircle = Instance.new("Frame")
+FloatingCircle.Name = "FloatingToggleCircle"
+FloatingCircle.Size = UDim2.new(0, 54, 0, 54)
+FloatingCircle.Position = UDim2.new(0.5, -27, 0, 0)
+FloatingCircle.BackgroundColor3 = Color3.fromRGB(58, 72, 88)
+FloatingCircle.ClipsDescendants = true
+FloatingCircle.ZIndex = 21
+FloatingCircle.Parent = FloatingWidget
+Instance.new("UICorner", FloatingCircle).CornerRadius = UDim.new(1, 0)
 
--- Nút "..." nằm cạnh nút tắt/mở menu
-local MoreBtn = Instance.new("TextButton")
-MoreBtn.Name = "MoreBtn"
-MoreBtn.Size = UDim2.new(0, 28, 0, 24)
-MoreBtn.Position = UDim2.new(1, -66, 0.5, -12)
-MoreBtn.BackgroundColor3 = Color3.fromRGB(48, 53, 68)
-MoreBtn.Text = "..."
-MoreBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-MoreBtn.Font = Enum.Font.GothamBold
-MoreBtn.TextSize = 15
-MoreBtn.Parent = TopBar
-Instance.new("UICorner", MoreBtn).CornerRadius = UDim.new(0, 6)
+local CircleStroke = Instance.new("UIStroke")
+CircleStroke.Color = C_GOLD_BRIGHT
+CircleStroke.Thickness = 2.2
+CircleStroke.Parent = FloatingCircle
 
--- Nút tắt/mở thu gọn toàn bộ menu "-"
-local MinBtn = Instance.new("TextButton")
-MinBtn.Name = "MinBtn"
-MinBtn.Size = UDim2.new(0, 28, 0, 24)
-MinBtn.Position = UDim2.new(1, -34, 0.5, -12)
-MinBtn.BackgroundColor3 = Color3.fromRGB(48, 53, 68)
-MinBtn.Text = "-"
-MinBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-MinBtn.Font = Enum.Font.GothamBold
-MinBtn.TextSize = 16
-MinBtn.Parent = TopBar
-Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 6)
+-- Bầu trời hoàng hôn + ánh cam chân trời mô phỏng theo ảnh mẫu
+local SunsetGradient = Instance.new("UIGradient")
+SunsetGradient.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(62, 78, 96)),
+    ColorSequenceKeypoint.new(0.55, Color3.fromRGB(135, 118, 104)),
+    ColorSequenceKeypoint.new(0.82, Color3.fromRGB(228, 136, 62)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(22, 22, 26))
+})
+SunsetGradient.Rotation = 90
+SunsetGradient.Parent = FloatingCircle
 
--- Bảng tùy chọn mở rộng trong nút "..."
-local MorePanel = Instance.new("Frame")
-MorePanel.Name = "MorePanel"
-MorePanel.Size = UDim2.new(0, 224, 0, 190)
-MorePanel.Position = UDim2.new(1, -224, 0, 40)
-MorePanel.BackgroundColor3 = Color3.fromRGB(28, 32, 42)
-MorePanel.BorderSizePixel = 0
-MorePanel.Visible = false
-MorePanel.ZIndex = 10
-MorePanel.Parent = MainFrame
-Instance.new("UICorner", MorePanel).CornerRadius = UDim.new(0, 8)
+-- Bóng người (Silhouette) hiển thị mặc định khi chưa nạp ảnh ngoài
+local FallbackGroup = Instance.new("Frame")
+FallbackGroup.Size = UDim2.new(1, 0, 1, 0)
+FallbackGroup.BackgroundTransparency = 1
+FallbackGroup.ZIndex = 22
+FallbackGroup.Parent = FloatingCircle
 
-local MoreStroke = Instance.new("UIStroke")
-MoreStroke.Color = Color3.fromRGB(75, 135, 255)
-MoreStroke.Thickness = 1.3
-MoreStroke.Parent = MorePanel
+local SilHead = Instance.new("Frame")
+SilHead.Size = UDim2.new(0, 16, 0, 17)
+SilHead.Position = UDim2.new(0.5, -7, 0, 12)
+SilHead.BackgroundColor3 = Color3.fromRGB(16, 16, 19)
+SilHead.BorderSizePixel = 0
+SilHead.ZIndex = 22
+SilHead.Parent = FallbackGroup
+Instance.new("UICorner", SilHead).CornerRadius = UDim.new(1, 0)
 
-local function createMoreOption(orderIndex, text, bgColor)
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, -14, 0, 30)
-    btn.Position = UDim2.new(0, 7, 0, 7 + (orderIndex - 1) * 36)
-    btn.BackgroundColor3 = bgColor
-    btn.Text = text
-    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    btn.Font = Enum.Font.GothamBold
-    btn.TextSize = 11
-    btn.ZIndex = 11
-    btn.Parent = MorePanel
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
-    return btn
-end
+local SilBody = Instance.new("Frame")
+SilBody.Size = UDim2.new(0, 26, 0, 28)
+SilBody.Position = UDim2.new(0.5, -14, 0, 28)
+SilBody.BackgroundColor3 = Color3.fromRGB(16, 16, 19)
+SilBody.BorderSizePixel = 0
+SilBody.ZIndex = 22
+SilBody.Parent = FallbackGroup
+Instance.new("UICorner", SilBody).CornerRadius = UDim.new(0, 10)
 
-local AutoTweenBtn = createMoreOption(1, "✈️ Auto Bay tới Vicious: BẬT", Color3.fromRGB(40, 165, 95))
-local AutoClaimBtn = createMoreOption(2, "🏠 Claim Hive trước khi bay: BẬT", Color3.fromRGB(40, 165, 95))
-local ClaimNowOption = createMoreOption(3, "📍 Bay Claim Hive Ngay", Color3.fromRGB(50, 115, 195))
-local ClearCacheOption = createMoreOption(4, "🧹 Xóa Cache Server Hop", Color3.fromRGB(70, 80, 105))
-local CloseMenuOption = createMoreOption(5, "❌ Đóng Hẳn Menu", Color3.fromRGB(175, 55, 55))
+-- Ảnh Avatar chính thức (tự động đọc file cục bộ hoặc ID ảnh Roblox)
+local CircleImage = Instance.new("ImageLabel")
+CircleImage.Name = "CircleAvatar"
+CircleImage.Size = UDim2.new(1, 0, 1, 0)
+CircleImage.BackgroundTransparency = 1
+CircleImage.ScaleType = Enum.ScaleType.Crop
+CircleImage.ZIndex = 23
+CircleImage.Parent = FloatingCircle
+Instance.new("UICorner", CircleImage).CornerRadius = UDim.new(1, 0)
 
-local function refreshAutoClaimButton()
-    if Config.AutoClaimHive then
-        AutoClaimBtn.BackgroundColor3 = Color3.fromRGB(40, 165, 95)
-        AutoClaimBtn.Text = "🏠 Claim Hive trước khi bay: BẬT"
-    else
-        AutoClaimBtn.BackgroundColor3 = Color3.fromRGB(185, 60, 60)
-        AutoClaimBtn.Text = "🏠 Claim Hive trước khi bay: TẮT"
+-- Dòng chữ "Kiet Maximus" ngay dưới Avatar
+local AvatarNameLabel = Instance.new("TextLabel")
+AvatarNameLabel.Name = "AvatarNameLabel"
+AvatarNameLabel.Size = UDim2.new(1, 0, 0, 18)
+AvatarNameLabel.Position = UDim2.new(0, 0, 0, 57)
+AvatarNameLabel.BackgroundTransparency = 1
+AvatarNameLabel.Text = "Kiet Maximus"
+AvatarNameLabel.TextColor3 = C_GOLD_BRIGHT
+AvatarNameLabel.Font = Enum.Font.GothamBlack
+AvatarNameLabel.TextSize = 12
+AvatarNameLabel.ZIndex = 22
+AvatarNameLabel.Parent = FloatingWidget
+
+local NameStroke = Instance.new("UIStroke")
+NameStroke.Color = Color3.fromRGB(24, 16, 8)
+NameStroke.Thickness = 1.6
+NameStroke.Parent = AvatarNameLabel
+
+local function formatAssetUrl(rawInput)
+    local clean = string.gsub(rawInput or "", "%s+", "")
+    if clean == "" or clean == "0" or clean == "rbxassetid://0" then
+        return ""
     end
-end
-refreshAutoClaimButton()
-
-local function refreshAutoTweenButton()
-    if Config.AutoTween then
-        AutoTweenBtn.BackgroundColor3 = Color3.fromRGB(40, 165, 95)
-        AutoTweenBtn.Text = "✈️ Auto Bay tới Vicious: BẬT"
-    else
-        AutoTweenBtn.BackgroundColor3 = Color3.fromRGB(185, 60, 60)
-        AutoTweenBtn.Text = "✈️ Auto Bay tới Vicious: TẮT"
+    local numericId = string.match(clean, "%d+")
+    if numericId then
+        return "rbxthumb://type=Asset&id=" .. numericId .. "&w=150&h=150"
     end
+    return clean
 end
-refreshAutoTweenButton()
 
-MoreBtn.MouseButton1Click:Connect(function()
-    MorePanel.Visible = not MorePanel.Visible
-    MoreBtn.BackgroundColor3 = MorePanel.Visible and Color3.fromRGB(65, 130, 255) or Color3.fromRGB(48, 53, 68)
+local function applyCircleImage()
+    local customLoaded = false
+    if isfile and getcustomasset then
+        for _, fileName in ipairs({ "kiet_maximus.png", "kiet_maximus.jpg", "vicious_icon.png" }) do
+            if isfile(fileName) then
+                local ok, asset = pcall(function()
+                    return getcustomasset(fileName)
+                end)
+                if ok and asset then
+                    CircleImage.Image = asset
+                    customLoaded = true
+                    break
+                end
+            end
+        end
+    end
+
+    if not customLoaded then
+        local url = formatAssetUrl(Config.ToggleImageId)
+        if url ~= "" then
+            CircleImage.Image = url
+            customLoaded = true
+        else
+            CircleImage.Image = ""
+        end
+    end
+
+    FallbackGroup.Visible = not customLoaded
+end
+applyCircleImage()
+
+local function toggleMenuVisibility()
+    MainFrame.Visible = not MainFrame.Visible
+    CircleStroke.Color = MainFrame.Visible and C_GOLD_BRIGHT or Color3.fromRGB(180, 150, 95)
+    AvatarNameLabel.TextColor3 = MainFrame.Visible and C_GOLD_BRIGHT or C_TEXT_MUTED
+end
+
+-- Vùng cảm ứng phủ lên cả Avatar + chữ "Kiet Maximus" để kéo thả và bấm bật/tắt
+local ToggleHitbox = Instance.new("TextButton")
+ToggleHitbox.Name = "ToggleHitbox"
+ToggleHitbox.Size = UDim2.new(1, 0, 1, 0)
+ToggleHitbox.BackgroundTransparency = 1
+ToggleHitbox.Text = ""
+ToggleHitbox.ZIndex = 25
+ToggleHitbox.Parent = FloatingWidget
+
+local draggingCircle, circleMoved, circleDragStart, circleStartPos = false, false, nil, nil
+ToggleHitbox.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        draggingCircle = true
+        circleMoved = false
+        circleDragStart = input.Position
+        circleStartPos = FloatingWidget.Position
+    end
+end)
+UserInputService.InputChanged:Connect(function(input)
+    if draggingCircle and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - circleDragStart
+        if delta.Magnitude > 5 then
+            circleMoved = true
+        end
+        FloatingWidget.Position = UDim2.new(
+            circleStartPos.X.Scale,
+            circleStartPos.X.Offset + delta.X,
+            circleStartPos.Y.Scale,
+            circleStartPos.Y.Offset + delta.Y
+        )
+    end
+end)
+UserInputService.InputEnded:Connect(function(input)
+    if draggingCircle and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+        draggingCircle = false
+        if not circleMoved then
+            toggleMenuVisibility()
+        end
+    end
 end)
 
--- Kéo thả Menu
+-- ================= THANH TIÊU ĐỀ TRÊN CÙNG =================
+local TopBar = Instance.new("Frame")
+TopBar.Name = "TopBar"
+TopBar.Size = UDim2.new(1, 0, 0, 50)
+TopBar.BackgroundColor3 = Color3.fromRGB(48, 34, 19)
+TopBar.BorderSizePixel = 0
+TopBar.Parent = MainFrame
+Instance.new("UICorner", TopBar).CornerRadius = UDim.new(0, 14)
+
+local HeaderDivider = Instance.new("Frame")
+HeaderDivider.Size = UDim2.new(1, -24, 0, 1)
+HeaderDivider.Position = UDim2.new(0, 12, 1, -1)
+HeaderDivider.BackgroundColor3 = C_GOLD_BORDER
+HeaderDivider.BackgroundTransparency = 0.5
+HeaderDivider.BorderSizePixel = 0
+HeaderDivider.Parent = TopBar
+
+local LogoTitle = Instance.new("TextLabel")
+LogoTitle.Size = UDim2.new(0, 195, 1, 0)
+LogoTitle.Position = UDim2.new(0, 16, 0, 0)
+LogoTitle.BackgroundTransparency = 1
+LogoTitle.Text = "VICIOUSHUB 🐝"
+LogoTitle.TextColor3 = C_GOLD_BRIGHT
+LogoTitle.Font = Enum.Font.FredokaOne
+LogoTitle.TextSize = 24
+LogoTitle.TextXAlignment = Enum.TextXAlignment.Left
+LogoTitle.Parent = TopBar
+
+local LogoStroke = Instance.new("UIStroke")
+LogoStroke.Color = Color3.fromRGB(70, 42, 12)
+LogoStroke.Thickness = 1.5
+LogoStroke.Parent = LogoTitle
+
+local VersionBadge = Instance.new("TextLabel")
+VersionBadge.Size = UDim2.new(0, 175, 0, 24)
+VersionBadge.Position = UDim2.new(0, 212, 0.5, -12)
+VersionBadge.BackgroundTransparency = 1
+VersionBadge.Text = "[TKiet Maximus v1.0]"
+VersionBadge.TextColor3 = C_TEXT_MUTED
+VersionBadge.Font = Enum.Font.GothamBold
+VersionBadge.TextSize = 13
+VersionBadge.TextXAlignment = Enum.TextXAlignment.Left
+VersionBadge.Parent = TopBar
+
+-- Nút thu nhỏ "-" màu vàng
+local MinBtn = Instance.new("TextButton")
+MinBtn.Name = "MinBtn"
+MinBtn.Size = UDim2.new(0, 32, 0, 32)
+MinBtn.Position = UDim2.new(1, -82, 0.5, -16)
+MinBtn.BackgroundColor3 = Color3.fromRGB(232, 185, 62)
+MinBtn.Text = "—"
+MinBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+MinBtn.Font = Enum.Font.GothamBold
+MinBtn.TextSize = 15
+MinBtn.Parent = TopBar
+Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 8)
+local MinStroke = Instance.new("UIStroke")
+MinStroke.Color = Color3.fromRGB(130, 92, 22)
+MinStroke.Thickness = 1.5
+MinStroke.Parent = MinBtn
+
+-- Nút tắt hẳn "X" màu đỏ
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Name = "CloseBtn"
+CloseBtn.Size = UDim2.new(0, 32, 0, 32)
+CloseBtn.Position = UDim2.new(1, -44, 0.5, -16)
+CloseBtn.BackgroundColor3 = C_BTN_RED
+CloseBtn.Text = "✕"
+CloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 15
+CloseBtn.Parent = TopBar
+Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 8)
+local CloseStroke = Instance.new("UIStroke")
+CloseStroke.Color = Color3.fromRGB(120, 32, 28)
+CloseStroke.Thickness = 1.5
+CloseStroke.Parent = CloseBtn
+
+-- Kéo thả cửa sổ Menu
 local draggingWindow, dragStart, startPos
 TopBar.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -946,179 +1129,582 @@ UserInputService.InputEnded:Connect(function(input)
     end
 end)
 
--- Container chứa các mục có UIListLayout để tự động co giãn khi ẩn/hiện từng mục
-local Content = Instance.new("Frame")
-Content.Size = UDim2.new(1, -24, 1, -48)
-Content.Position = UDim2.new(0, 12, 0, 42)
-Content.BackgroundTransparency = 1
-Content.Parent = MainFrame
-
-local ContentLayout = Instance.new("UIListLayout")
-ContentLayout.SortOrder = Enum.SortOrder.LayoutOrder
-ContentLayout.Padding = UDim.new(0, 6)
-ContentLayout.Parent = Content
+-- Vùng thân dưới Header
+local BodyContainer = Instance.new("Frame")
+BodyContainer.Name = "BodyContainer"
+BodyContainer.Size = UDim2.new(1, 0, 1, -50)
+BodyContainer.Position = UDim2.new(0, 0, 0, 50)
+BodyContainer.BackgroundTransparency = 1
+BodyContainer.Parent = MainFrame
 
 local minimized = false
-local function updateMainFrameHeight()
-    if minimized then
-        MainFrame.Size = UDim2.new(0, 310, 0, 36)
-    else
-        local totalContentHeight = ContentLayout.AbsoluteContentSize.Y
-        MainFrame.Size = UDim2.new(0, 310, 0, 48 + totalContentHeight)
-    end
-end
-
-ContentLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(updateMainFrameHeight)
-
 MinBtn.MouseButton1Click:Connect(function()
     minimized = not minimized
-    Content.Visible = not minimized
-    if minimized then
-        MorePanel.Visible = false
-        MoreBtn.BackgroundColor3 = Color3.fromRGB(48, 53, 68)
-    end
-    MinBtn.Text = minimized and "+" or "-"
-    updateMainFrameHeight()
+    BodyContainer.Visible = not minimized
+    MainFrame.Size = minimized and UDim2.new(0, FULL_WIDTH, 0, 50) or UDim2.new(0, FULL_WIDTH, 0, FULL_HEIGHT)
+    MinBtn.Text = minimized and "+" or "—"
 end)
 
--- Hàm tạo từng mục có khung bao trùm + nút "+" / "-" thu gọn/mở rộng riêng
-local function createCollapsibleSection(layoutOrder, titleText, titleColor, expandedHeight, extraHeaderBuilder)
-    local section = Instance.new("Frame")
-    section.Size = UDim2.new(1, 0, 0, expandedHeight)
-    section.BackgroundColor3 = Color3.fromRGB(30, 33, 42)
-    section.BorderSizePixel = 0
-    section.LayoutOrder = layoutOrder
-    section.Parent = Content
-    Instance.new("UICorner", section).CornerRadius = UDim.new(0, 8)
+CloseBtn.MouseButton1Click:Connect(function()
+    Config.AutoHop = false
+    Config.AutoKill = false
+    saveStats()
+    stopTween()
+    ScreenGui:Destroy()
+end)
+
+-- ================= THANH SIDEBAR BÊN TRÁI =================
+local Sidebar = Instance.new("Frame")
+Sidebar.Name = "Sidebar"
+Sidebar.Size = UDim2.new(0, 88, 1, 0)
+Sidebar.Position = UDim2.new(0, 0, 0, 0)
+Sidebar.BackgroundColor3 = Color3.fromRGB(40, 28, 16)
+Sidebar.BorderSizePixel = 0
+Sidebar.Parent = BodyContainer
+
+local SideDivider = Instance.new("Frame")
+SideDivider.Size = UDim2.new(0, 1, 1, -12)
+SideDivider.Position = UDim2.new(1, -1, 0, 6)
+SideDivider.BackgroundColor3 = C_GOLD_BORDER
+SideDivider.BackgroundTransparency = 0.45
+SideDivider.BorderSizePixel = 0
+SideDivider.Parent = Sidebar
+
+local PageArea = Instance.new("Frame")
+PageArea.Name = "PageArea"
+PageArea.Size = UDim2.new(1, -104, 1, -16)
+PageArea.Position = UDim2.new(0, 96, 0, 8)
+PageArea.BackgroundTransparency = 1
+PageArea.Parent = BodyContainer
+
+-- Các Tab điều hướng
+local tabs = {}
+
+local function selectTab(name)
+    for tabName, info in pairs(tabs) do
+        local isSelected = (tabName == name)
+        info.page.Visible = isSelected
+        info.btn.BackgroundColor3 = isSelected and C_GOLD_ACTIVE or Color3.fromRGB(40, 28, 16)
+        info.btn.BackgroundTransparency = isSelected and 0 or 1
+        info.stroke.Enabled = isSelected
+        info.iconLbl.TextColor3 = isSelected and C_GOLD_BRIGHT or C_TEXT_MUTED
+        info.nameLbl.TextColor3 = isSelected and C_TEXT_WHITE or C_TEXT_MUTED
+    end
+end
+
+local function createSidebarTab(orderIndex, tabKey, iconText, labelText)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, -14, 0, 62)
+    btn.Position = UDim2.new(0, 7, 0, 10 + (orderIndex - 1) * 70)
+    btn.BackgroundColor3 = C_GOLD_ACTIVE
+    btn.BackgroundTransparency = 1
+    btn.Text = ""
+    btn.AutoButtonColor = false
+    btn.Parent = Sidebar
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 10)
 
     local stroke = Instance.new("UIStroke")
-    stroke.Color = Color3.fromRGB(65, 130, 255)
-    stroke.Thickness = 1
-    stroke.Transparency = 0.45
-    stroke.Parent = section
+    stroke.Color = C_GOLD_BRIGHT
+    stroke.Thickness = 1.5
+    stroke.Enabled = false
+    stroke.Parent = btn
 
-    local header = Instance.new("Frame")
-    header.Size = UDim2.new(1, 0, 0, 26)
-    header.BackgroundTransparency = 1
-    header.Parent = section
+    local iconLbl = Instance.new("TextLabel")
+    iconLbl.Size = UDim2.new(1, 0, 0, 32)
+    iconLbl.Position = UDim2.new(0, 0, 0, 6)
+    iconLbl.BackgroundTransparency = 1
+    iconLbl.Text = iconText
+    iconLbl.TextColor3 = C_TEXT_MUTED
+    iconLbl.Font = Enum.Font.GothamBold
+    iconLbl.TextSize = 22
+    iconLbl.Parent = btn
 
-    local titleLbl = Instance.new("TextLabel")
-    titleLbl.Size = UDim2.new(1, -36, 1, 0)
-    titleLbl.Position = UDim2.new(0, 8, 0, 0)
-    titleLbl.BackgroundTransparency = 1
-    titleLbl.Text = titleText
-    titleLbl.TextColor3 = titleColor or Color3.fromRGB(130, 210, 255)
-    titleLbl.Font = Enum.Font.GothamBold
-    titleLbl.TextSize = 11
-    titleLbl.TextXAlignment = Enum.TextXAlignment.Left
-    titleLbl.Parent = header
+    local nameLbl = Instance.new("TextLabel")
+    nameLbl.Size = UDim2.new(1, 0, 0, 18)
+    nameLbl.Position = UDim2.new(0, 0, 0, 39)
+    nameLbl.BackgroundTransparency = 1
+    nameLbl.Text = labelText
+    nameLbl.TextColor3 = C_TEXT_MUTED
+    nameLbl.Font = Enum.Font.GothamBold
+    nameLbl.TextSize = 10
+    nameLbl.Parent = btn
 
-    local toggleBtn = Instance.new("TextButton")
-    toggleBtn.Size = UDim2.new(0, 22, 0, 18)
-    toggleBtn.Position = UDim2.new(1, -28, 0.5, -9)
-    toggleBtn.BackgroundColor3 = Color3.fromRGB(48, 53, 68)
-    toggleBtn.Text = "-"
-    toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    toggleBtn.Font = Enum.Font.GothamBold
-    toggleBtn.TextSize = 13
-    toggleBtn.Parent = header
-    Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 4)
+    local page = Instance.new("Frame")
+    page.Name = tabKey .. "_Page"
+    page.Size = UDim2.new(1, 0, 1, 0)
+    page.BackgroundTransparency = 1
+    page.Visible = false
+    page.Parent = PageArea
 
-    if extraHeaderBuilder then
-        extraHeaderBuilder(header, titleLbl)
-    end
+    tabs[tabKey] = {
+        btn = btn,
+        stroke = stroke,
+        iconLbl = iconLbl,
+        nameLbl = nameLbl,
+        page = page
+    }
 
-    local body = Instance.new("Frame")
-    body.Size = UDim2.new(1, 0, 1, -26)
-    body.Position = UDim2.new(0, 0, 0, 26)
-    body.BackgroundTransparency = 1
-    body.Parent = section
-
-    local isCollapsed = false
-    toggleBtn.MouseButton1Click:Connect(function()
-        isCollapsed = not isCollapsed
-        body.Visible = not isCollapsed
-        toggleBtn.Text = isCollapsed and "+" or "-"
-        section.Size = isCollapsed and UDim2.new(1, 0, 0, 26) or UDim2.new(1, 0, 0, expandedHeight)
-        updateMainFrameHeight()
+    btn.MouseButton1Click:Connect(function()
+        selectTab(tabKey)
     end)
 
-    return section, body
+    return page
 end
 
--- ================= 1. MỤC TRẠNG THÁI & VỊ TRÍ =================
-local _, InfoBody = createCollapsibleSection(1, "📍 TRẠNG THÁI & VỊ TRÍ", Color3.fromRGB(255, 220, 100), 76)
+local MainPage    = createSidebarTab(1, "MAIN", "🏠", "MAIN")
+local StatsPage   = createSidebarTab(2, "STATS", "📊", "STATS")
+local WebhookPage = createSidebarTab(3, "WEBHOOK", "🔔", "WEBHOOK")
+local MiscPage    = createSidebarTab(4, "MISC", "⚙️", "MISC")
 
-local StatusLabel = Instance.new("TextLabel")
-StatusLabel.Size = UDim2.new(1, -16, 0, 22)
-StatusLabel.Position = UDim2.new(0, 8, 0, 0)
-StatusLabel.BackgroundTransparency = 1
-StatusLabel.Text = "Trạng thái: Đang chờ ổn định map..."
-StatusLabel.TextColor3 = Color3.fromRGB(255, 220, 100)
-StatusLabel.Font = Enum.Font.GothamSemibold
-StatusLabel.TextSize = 12
-StatusLabel.TextXAlignment = Enum.TextXAlignment.Left
-StatusLabel.Parent = InfoBody
+-- ================= HÀM DỰNG THÀNH PHẦN UI CHUẨN BEEHUB =================
+local function createHoneyCard(parent, titleText, posUDim2, sizeUDim2)
+    local card = Instance.new("Frame")
+    card.Size = sizeUDim2
+    card.Position = posUDim2
+    card.BackgroundColor3 = C_BG_PANEL
+    card.BackgroundTransparency = 0.2
+    card.BorderSizePixel = 0
+    card.Parent = parent
+    Instance.new("UICorner", card).CornerRadius = UDim.new(0, 12)
 
-local FieldLabel = Instance.new("TextLabel")
-FieldLabel.Size = UDim2.new(1, -16, 0, 22)
-FieldLabel.Position = UDim2.new(0, 8, 0, 23)
-FieldLabel.BackgroundTransparency = 1
-FieldLabel.Text = "Vị trí Field: Đang chờ quét..."
-FieldLabel.TextColor3 = Color3.fromRGB(130, 210, 255)
-FieldLabel.Font = Enum.Font.GothamBold
-FieldLabel.TextSize = 12
-FieldLabel.TextXAlignment = Enum.TextXAlignment.Left
-FieldLabel.Parent = InfoBody
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = C_GOLD_BORDER
+    stroke.Thickness = 1.3
+    stroke.Transparency = 0.25
+    stroke.Parent = card
 
--- ================= 2. MỤC THỐNG KÊ FARM =================
-local ResetSessionBtn
-local _, StatsBody = createCollapsibleSection(2, "📊 THỐNG KÊ FARM", Color3.fromRGB(255, 215, 110), 126, function(header, titleLbl)
-    titleLbl.Size = UDim2.new(1, -134, 1, 0)
-    ResetSessionBtn = Instance.new("TextButton")
-    ResetSessionBtn.Size = UDim2.new(0, 92, 0, 18)
-    ResetSessionBtn.Position = UDim2.new(1, -124, 0.5, -9)
-    ResetSessionBtn.BackgroundColor3 = Color3.fromRGB(185, 65, 65)
-    ResetSessionBtn.Text = "🔄 Reset Session"
-    ResetSessionBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    ResetSessionBtn.Font = Enum.Font.GothamBold
-    ResetSessionBtn.TextSize = 10
-    ResetSessionBtn.Parent = header
-    Instance.new("UICorner", ResetSessionBtn).CornerRadius = UDim.new(0, 4)
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -20, 0, 28)
+    title.Position = UDim2.new(0, 10, 0, 6)
+    title.BackgroundTransparency = 1
+    title.Text = titleText
+    title.TextColor3 = C_TEXT_WHITE
+    title.Font = Enum.Font.GothamBlack
+    title.TextSize = 14
+    title.Parent = card
+
+    local line = Instance.new("Frame")
+    line.Size = UDim2.new(1, -24, 0, 1)
+    line.Position = UDim2.new(0, 12, 0, 36)
+    line.BackgroundColor3 = C_GOLD_BORDER
+    line.BackgroundTransparency = 0.55
+    line.BorderSizePixel = 0
+    line.Parent = card
+
+    return card
+end
+
+-- Tạo nút gạt ON/OFF dạng viên thuốc
+local function createHoneyToggle(parent, posY, labelText, hasCheckBadge, initialState, onToggle)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, -24, 0, 30)
+    row.Position = UDim2.new(0, 12, 0, posY)
+    row.BackgroundTransparency = 1
+    row.Parent = parent
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -86, 1, 0)
+    lbl.Position = UDim2.new(0, 0, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = labelText
+    lbl.TextColor3 = C_TEXT_WHITE
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 13
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = row
+
+    local pill = Instance.new("TextButton")
+    pill.Size = UDim2.new(0, 76, 0, 28)
+    pill.Position = UDim2.new(1, -76, 0.5, -14)
+    pill.Text = ""
+    pill.AutoButtonColor = false
+    pill.Parent = row
+    Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
+
+    local pillStroke = Instance.new("UIStroke")
+    pillStroke.Color = Color3.fromRGB(235, 255, 220)
+    pillStroke.Thickness = 1.4
+    pillStroke.Parent = pill
+
+    local stateText = Instance.new("TextLabel")
+    stateText.Size = UDim2.new(0, 36, 1, 0)
+    stateText.BackgroundTransparency = 1
+    stateText.Font = Enum.Font.GothamBlack
+    stateText.TextSize = 11
+    stateText.TextColor3 = Color3.fromRGB(255, 255, 255)
+    stateText.Parent = pill
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0, 20, 0, 20)
+    knob.BackgroundColor3 = Color3.fromRGB(245, 255, 240)
+    knob.BorderSizePixel = 0
+    knob.Parent = pill
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+    local checkLbl = Instance.new("TextLabel")
+    checkLbl.Size = UDim2.new(1, 0, 1, 0)
+    checkLbl.BackgroundTransparency = 1
+    checkLbl.Text = hasCheckBadge and "✓" or ""
+    checkLbl.TextColor3 = Color3.fromRGB(165, 65, 210)
+    checkLbl.Font = Enum.Font.GothamBlack
+    checkLbl.TextSize = 13
+    checkLbl.Parent = knob
+
+    local currentState = initialState
+    local function updateVisual(state)
+        currentState = state
+        if state then
+            pill.BackgroundColor3 = C_ON_GREEN
+            pillStroke.Color = Color3.fromRGB(165, 255, 160)
+            stateText.Text = "ON"
+            stateText.Position = UDim2.new(0, 8, 0, 0)
+            knob.Position = UDim2.new(1, -24, 0.5, -10)
+            knob.BackgroundColor3 = Color3.fromRGB(245, 255, 240)
+            checkLbl.Visible = hasCheckBadge
+        else
+            pill.BackgroundColor3 = C_OFF_AMBER
+            pillStroke.Color = Color3.fromRGB(235, 195, 110)
+            stateText.Text = "OFF"
+            stateText.Position = UDim2.new(1, -42, 0, 0)
+            knob.Position = UDim2.new(0, 4, 0.5, -10)
+            knob.BackgroundColor3 = Color3.fromRGB(255, 225, 130)
+            checkLbl.Visible = false
+        end
+    end
+
+    updateVisual(initialState)
+
+    pill.MouseButton1Click:Connect(function()
+        local nextVal = not currentState
+        updateVisual(nextVal)
+        if onToggle then onToggle(nextVal) end
+    end)
+
+    return updateVisual
+end
+
+-- Tạo nút bấm 3D lớn
+local function createHoneyActionBtn(parent, posUDim2, sizeUDim2, textStr, mainColor, shadowColor)
+    local shadow = Instance.new("Frame")
+    shadow.Size = sizeUDim2
+    shadow.Position = UDim2.new(posUDim2.X.Scale, posUDim2.X.Offset, posUDim2.Y.Scale, posUDim2.Y.Offset + 4)
+    shadow.BackgroundColor3 = shadowColor
+    shadow.BorderSizePixel = 0
+    shadow.Parent = parent
+    Instance.new("UICorner", shadow).CornerRadius = UDim.new(0, 12)
+
+    local btn = Instance.new("TextButton")
+    btn.Size = sizeUDim2
+    btn.Position = posUDim2
+    btn.BackgroundColor3 = mainColor
+    btn.Text = textStr
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.Font = Enum.Font.GothamBlack
+    btn.TextSize = 13
+    btn.TextWrapped = true
+    btn.AutoButtonColor = false
+    btn.Parent = parent
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 12)
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(255, 245, 210)
+    stroke.Thickness = 1.4
+    stroke.Transparency = 0.35
+    stroke.Parent = btn
+
+    return btn, shadow
+end
+
+-- Tạo bộ tăng/giảm Delay nhỏ gọn
+local function createCompactStepper(parent, posUDim2, sizeUDim2, titleText, initialVal, minVal, maxVal, onChange)
+    local box = Instance.new("Frame")
+    box.Size = sizeUDim2
+    box.Position = posUDim2
+    box.BackgroundColor3 = C_BG_CARD
+    box.BorderSizePixel = 0
+    box.Parent = parent
+    Instance.new("UICorner", box).CornerRadius = UDim.new(0, 8)
+
+    local st = Instance.new("UIStroke")
+    st.Color = C_GOLD_BORDER
+    st.Thickness = 1
+    st.Transparency = 0.4
+    st.Parent = box
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -6, 0, 16)
+    title.Position = UDim2.new(0, 3, 0, 4)
+    title.BackgroundTransparency = 1
+    title.Text = titleText
+    title.TextColor3 = C_TEXT_MUTED
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 10
+    title.Parent = box
+
+    local subBtn = Instance.new("TextButton")
+    subBtn.Size = UDim2.new(0, 24, 0, 20)
+    subBtn.Position = UDim2.new(0, 6, 0, 23)
+    subBtn.BackgroundColor3 = Color3.fromRGB(84, 58, 30)
+    subBtn.Text = "-"
+    subBtn.TextColor3 = C_GOLD_BRIGHT
+    subBtn.Font = Enum.Font.GothamBlack
+    subBtn.TextSize = 13
+    subBtn.Parent = box
+    Instance.new("UICorner", subBtn).CornerRadius = UDim.new(0, 5)
+
+    local valLbl = Instance.new("TextLabel")
+    valLbl.Size = UDim2.new(1, -60, 0, 20)
+    valLbl.Position = UDim2.new(0, 30, 0, 23)
+    valLbl.BackgroundTransparency = 1
+    valLbl.Text = tostring(initialVal) .. "s"
+    valLbl.TextColor3 = C_GOLD_BRIGHT
+    valLbl.Font = Enum.Font.GothamBlack
+    valLbl.TextSize = 12
+    valLbl.Parent = box
+
+    local addBtn = Instance.new("TextButton")
+    addBtn.Size = UDim2.new(0, 24, 0, 20)
+    addBtn.Position = UDim2.new(1, -30, 0, 23)
+    addBtn.BackgroundColor3 = Color3.fromRGB(84, 58, 30)
+    addBtn.Text = "+"
+    addBtn.TextColor3 = C_GOLD_BRIGHT
+    addBtn.Font = Enum.Font.GothamBlack
+    addBtn.TextSize = 13
+    addBtn.Parent = box
+    Instance.new("UICorner", addBtn).CornerRadius = UDim.new(0, 5)
+
+    local val = initialVal
+    subBtn.MouseButton1Click:Connect(function()
+        val = math.clamp(val - 1, minVal, maxVal)
+        valLbl.Text = tostring(val) .. "s"
+        onChange(val)
+    end)
+    addBtn.MouseButton1Click:Connect(function()
+        val = math.clamp(val + 1, minVal, maxVal)
+        valLbl.Text = tostring(val) .. "s"
+        onChange(val)
+    end)
+end
+
+-- ================= TAB 1: MAIN =================
+local LeftCard = createHoneyCard(MainPage, "AUTO VICIOUS", UDim2.new(0, 0, 0, 0), UDim2.new(0.5, -5, 1, 0))
+
+createHoneyToggle(LeftCard, 48, "Auto Hop Server", false, Config.AutoHop, function(state)
+    Config.AutoHop = state
+    saveConfig()
+    local found = updateRadar()
+    if Config.AutoHop and not found then
+        task.spawn(function() startServerHop(false) end)
+    end
 end)
 
-local function createStatLabel(posX, posY, widthScale, textColor)
-    local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(widthScale, -10, 0, 22)
-    lbl.Position = UDim2.new(posX, 8, 0, posY)
-    lbl.BackgroundTransparency = 1
-    lbl.TextColor3 = textColor or Color3.fromRGB(225, 230, 240)
-    lbl.Font = Enum.Font.GothamSemibold
-    lbl.TextSize = 11
-    lbl.TextXAlignment = Enum.TextXAlignment.Left
-    lbl.Parent = StatsBody
-    return lbl
+local FieldDisplayRow = Instance.new("Frame")
+FieldDisplayRow.Size = UDim2.new(1, -24, 0, 34)
+FieldDisplayRow.Position = UDim2.new(0, 12, 0, 96)
+FieldDisplayRow.BackgroundTransparency = 1
+FieldDisplayRow.Parent = LeftCard
+
+local FieldTitleLbl = Instance.new("TextLabel")
+FieldTitleLbl.Size = UDim2.new(0, 74, 1, 0)
+FieldTitleLbl.BackgroundTransparency = 1
+FieldTitleLbl.Text = "Target Field:"
+FieldTitleLbl.TextColor3 = C_TEXT_WHITE
+FieldTitleLbl.Font = Enum.Font.GothamBold
+FieldTitleLbl.TextSize = 12
+FieldTitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+FieldTitleLbl.Parent = FieldDisplayRow
+
+local FieldPillBox = Instance.new("Frame")
+FieldPillBox.Size = UDim2.new(1, -78, 0, 30)
+FieldPillBox.Position = UDim2.new(0, 78, 0.5, -15)
+FieldPillBox.BackgroundColor3 = C_BG_CARD
+FieldPillBox.BorderSizePixel = 0
+FieldPillBox.Parent = FieldDisplayRow
+Instance.new("UICorner", FieldPillBox).CornerRadius = UDim.new(0, 8)
+local fpStroke = Instance.new("UIStroke")
+fpStroke.Color = C_GOLD_BORDER
+fpStroke.Thickness = 1
+fpStroke.Parent = FieldPillBox
+
+local FieldLabel = Instance.new("TextLabel")
+FieldLabel.Size = UDim2.new(1, -12, 1, 0)
+FieldLabel.Position = UDim2.new(0, 6, 0, 0)
+FieldLabel.BackgroundTransparency = 1
+FieldLabel.Text = "Đang chờ quét..."
+FieldLabel.TextColor3 = C_TEXT_WHITE
+FieldLabel.Font = Enum.Font.GothamSemibold
+FieldLabel.TextSize = 11
+FieldLabel.TextTruncate = Enum.TextTruncate.AtEnd
+FieldLabel.Parent = FieldPillBox
+
+local SpeedLabel = Instance.new("TextLabel")
+SpeedLabel.Size = UDim2.new(1, -24, 0, 22)
+SpeedLabel.Position = UDim2.new(0, 12, 0, 144)
+SpeedLabel.BackgroundTransparency = 1
+SpeedLabel.Text = "Tốc độ Tween: " .. tostring(Config.TweenSpeed) .. " studs/s"
+SpeedLabel.TextColor3 = C_TEXT_WHITE
+SpeedLabel.Font = Enum.Font.GothamBold
+SpeedLabel.TextSize = 12
+SpeedLabel.TextXAlignment = Enum.TextXAlignment.Left
+SpeedLabel.Parent = LeftCard
+
+local SliderBar = Instance.new("Frame")
+SliderBar.Size = UDim2.new(1, -28, 0, 8)
+SliderBar.Position = UDim2.new(0, 14, 0, 174)
+SliderBar.BackgroundColor3 = Color3.fromRGB(72, 54, 32)
+SliderBar.BorderSizePixel = 0
+SliderBar.Parent = LeftCard
+Instance.new("UICorner", SliderBar).CornerRadius = UDim.new(1, 0)
+
+local SliderFill = Instance.new("Frame")
+SliderFill.Size = UDim2.new(0.5, 0, 1, 0)
+SliderFill.BackgroundColor3 = C_GOLD_BRIGHT
+SliderFill.BorderSizePixel = 0
+SliderFill.Parent = SliderBar
+Instance.new("UICorner", SliderFill).CornerRadius = UDim.new(1, 0)
+
+local SliderKnob = Instance.new("Frame")
+SliderKnob.Size = UDim2.new(0, 16, 0, 18)
+SliderKnob.Position = UDim2.new(0.5, -8, 0.5, -9)
+SliderKnob.BackgroundColor3 = Color3.fromRGB(255, 242, 185)
+SliderKnob.BorderSizePixel = 0
+SliderKnob.Parent = SliderBar
+Instance.new("UICorner", SliderKnob).CornerRadius = UDim.new(0, 5)
+
+createCompactStepper(LeftCard, UDim2.new(0, 12, 0, 206), UDim2.new(0.5, -15, 0, 50), "⏱️ Chờ quét", Config.ScanDelay, MIN_SCAN_DELAY, MAX_SCAN_DELAY, function(v)
+    Config.ScanDelay = v
+    saveConfig()
+end)
+
+createCompactStepper(LeftCard, UDim2.new(0.5, 3, 0, 206), UDim2.new(0.5, -15, 0, 50), "⏳ Chờ Hop", Config.HopDelay, MIN_HOP_DELAY, MAX_HOP_DELAY, function(v)
+    Config.HopDelay = v
+    saveConfig()
+end)
+
+-- CỘT PHẢI: COMBAT & RADAR
+local RightCard = createHoneyCard(MainPage, "COMBAT & RADAR", UDim2.new(0.5, 5, 0, 0), UDim2.new(0.5, -5, 0, 212))
+
+createHoneyToggle(RightCard, 48, "Auto Kill Vicious", true, Config.AutoKill, function(state)
+    Config.AutoKill = state
+    saveConfig()
+    updateRadar()
+end)
+
+local StatusBox = Instance.new("Frame")
+StatusBox.Size = UDim2.new(1, -24, 0, 102)
+StatusBox.Position = UDim2.new(0, 12, 0, 94)
+StatusBox.BackgroundColor3 = C_BG_CARD
+StatusBox.BorderSizePixel = 0
+StatusBox.Parent = RightCard
+Instance.new("UICorner", StatusBox).CornerRadius = UDim.new(0, 8)
+local sbStroke = Instance.new("UIStroke")
+sbStroke.Color = C_GOLD_BORDER
+sbStroke.Thickness = 1
+sbStroke.Transparency = 0.45
+sbStroke.Parent = StatusBox
+
+local StatusLabel = Instance.new("TextLabel")
+StatusLabel.Size = UDim2.new(1, -16, 1, -12)
+StatusLabel.Position = UDim2.new(0, 8, 0, 6)
+StatusLabel.BackgroundTransparency = 1
+StatusLabel.Text = "Trạng thái: Đang chờ ổn định map..."
+StatusLabel.TextColor3 = C_GOLD_BRIGHT
+StatusLabel.Font = Enum.Font.GothamSemibold
+StatusLabel.TextSize = 12
+StatusLabel.TextWrapped = true
+StatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+StatusLabel.TextYAlignment = Enum.TextYAlignment.Top
+StatusLabel.Parent = StatusBox
+
+local TweenBtn = createHoneyActionBtn(
+    MainPage,
+    UDim2.new(0.5, 5, 0, 224),
+    UDim2.new(0.25, -6, 0, 64),
+    "▶ BAY TỚI\nVICIOUS",
+    C_BTN_GREEN,
+    Color3.fromRGB(36, 112, 42)
+)
+
+local ManualHopBtn = createHoneyActionBtn(
+    MainPage,
+    UDim2.new(0.75, 1, 0, 224),
+    UDim2.new(0.25, -1, 0, 64),
+    "HOP\nSERVER",
+    C_BTN_ORANGE,
+    Color3.fromRGB(138, 86, 18)
+)
+
+-- ================= TAB 2: STATS (THỐNG KÊ FARM) =================
+local StatsCard = createHoneyCard(StatsPage, "📊 THỐNG KÊ FARM VICIOUS & STINGER", UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 1, 0))
+
+local function createStatBox(posUDim2, sizeUDim2, titleStr, valueColor)
+    local box = Instance.new("Frame")
+    box.Size = sizeUDim2
+    box.Position = posUDim2
+    box.BackgroundColor3 = C_BG_CARD
+    box.BorderSizePixel = 0
+    box.Parent = StatsCard
+    Instance.new("UICorner", box).CornerRadius = UDim.new(0, 10)
+    local st = Instance.new("UIStroke")
+    st.Color = C_GOLD_BORDER
+    st.Thickness = 1
+    st.Transparency = 0.45
+    st.Parent = box
+
+    local t = Instance.new("TextLabel")
+    t.Size = UDim2.new(1, -12, 0, 20)
+    t.Position = UDim2.new(0, 8, 0, 6)
+    t.BackgroundTransparency = 1
+    t.Text = titleStr
+    t.TextColor3 = C_TEXT_MUTED
+    t.Font = Enum.Font.GothamBold
+    t.TextSize = 11
+    t.TextXAlignment = Enum.TextXAlignment.Left
+    t.Parent = box
+
+    local v = Instance.new("TextLabel")
+    v.Size = UDim2.new(1, -12, 0, 28)
+    v.Position = UDim2.new(0, 8, 0, 26)
+    v.BackgroundTransparency = 1
+    v.Text = "0"
+    v.TextColor3 = valueColor
+    v.Font = Enum.Font.GothamBlack
+    v.TextSize = 17
+    v.TextXAlignment = Enum.TextXAlignment.Left
+    v.Parent = box
+
+    return v
 end
 
-local SessionStingersLbl = createStatLabel(0, 2, 0.5, Color3.fromRGB(130, 240, 175))
-local TotalStingersLbl   = createStatLabel(0.5, 2, 0.5, Color3.fromRGB(130, 210, 255))
-local SessionKillsLbl    = createStatLabel(0, 26, 0.5, Color3.fromRGB(255, 185, 115))
-local AllTimeKillsLbl    = createStatLabel(0.5, 26, 0.5, Color3.fromRGB(255, 145, 145))
-local StingersHrLbl      = createStatLabel(0, 50, 1.0, Color3.fromRGB(255, 230, 120))
-local SessionTimeLbl     = createStatLabel(0, 74, 0.5, Color3.fromRGB(205, 210, 225))
-local TotalTimeLbl       = createStatLabel(0.5, 74, 0.5, Color3.fromRGB(205, 210, 225))
+local SessionStingersVal = createStatBox(UDim2.new(0, 14, 0, 48), UDim2.new(0.33, -14, 0, 62), "🗡️ Session Stingers", Color3.fromRGB(130, 245, 165))
+local TotalStingersVal   = createStatBox(UDim2.new(0.33, 6, 0, 48), UDim2.new(0.33, -12, 0, 62), "🗡️ Total Stingers", C_GOLD_BRIGHT)
+local StingersHrVal      = createStatBox(UDim2.new(0.66, 0, 0, 48), UDim2.new(0.34, -14, 0, 62), "⚡ Stingers / Giờ", Color3.fromRGB(130, 220, 255))
+
+local SessionKillsVal    = createStatBox(UDim2.new(0, 14, 0, 120), UDim2.new(0.25, -12, 0, 62), "🐝 Session Kills", Color3.fromRGB(255, 185, 110))
+local AllTimeKillsVal    = createStatBox(UDim2.new(0.25, 6, 0, 120), UDim2.new(0.25, -10, 0, 62), "🐝 All Time Kills", Color3.fromRGB(255, 130, 130))
+local SessionTimeVal     = createStatBox(UDim2.new(0.50, 2, 0, 120), UDim2.new(0.25, -10, 0, 62), "⏱️ Session Time", C_TEXT_WHITE)
+local TotalTimeVal       = createStatBox(UDim2.new(0.75, -2, 0, 120), UDim2.new(0.25, -12, 0, 62), "⏱️ Total Time", C_TEXT_WHITE)
+
+local ResetSessionBtn = createHoneyActionBtn(
+    StatsCard,
+    UDim2.new(0, 14, 0, 204),
+    UDim2.new(1, -28, 0, 46),
+    "🔄 RESET DỮ LIỆU SESSION HIỆN TẠI",
+    C_BTN_RED,
+    Color3.fromRGB(120, 32, 28)
+)
 
 local function refreshStatsUI()
     local hours = Stats.SessionTime / 3600
     local stingersPerHour = hours > 0 and (Stats.SessionStingers / hours) or 0
 
-    SessionStingersLbl.Text = "Session Stingers: " .. tostring(Stats.SessionStingers)
-    TotalStingersLbl.Text   = "Total Stingers: " .. tostring(Stats.TotalStingers)
-    SessionKillsLbl.Text    = "Session Kills: " .. tostring(Stats.SessionKills)
-    AllTimeKillsLbl.Text    = "All Time Kills: " .. tostring(Stats.AllTimeKills)
-    StingersHrLbl.Text      = string.format("⚡ Stingers Per Hour: %.1f / giờ", stingersPerHour)
-    SessionTimeLbl.Text     = "Session: " .. formatTime(Stats.SessionTime)
-    TotalTimeLbl.Text       = "Total: " .. formatTime(Stats.TotalTime)
+    SessionStingersVal.Text = tostring(Stats.SessionStingers)
+    TotalStingersVal.Text   = tostring(Stats.TotalStingers)
+    StingersHrVal.Text      = string.format("%.1f / h", stingersPerHour)
+    SessionKillsVal.Text    = tostring(Stats.SessionKills)
+    AllTimeKillsVal.Text    = tostring(Stats.AllTimeKills)
+    SessionTimeVal.Text     = formatTime(Stats.SessionTime)
+    TotalTimeVal.Text       = formatTime(Stats.TotalTime)
 end
 refreshStatsUI()
 
@@ -1128,73 +1714,51 @@ ResetSessionBtn.MouseButton1Click:Connect(function()
     Stats.SessionTime = 0
     saveStats()
     refreshStatsUI()
-    ResetSessionBtn.Text = "✅ Đã Reset!"
-    task.delay(1, function()
+    ResetSessionBtn.Text = "✅ ĐÃ RESET SESSION THÀNH CÔNG!"
+    task.delay(1.2, function()
         if ResetSessionBtn and ResetSessionBtn.Parent then
-            ResetSessionBtn.Text = "🔄 Reset Session"
+            ResetSessionBtn.Text = "🔄 RESET DỮ LIỆU SESSION HIỆN TẠI"
         end
     end)
 end)
 
--- ================= 3. MỤC DISCORD WEBHOOK =================
-local _, WebhookBody = createCollapsibleSection(3, "🔔 DISCORD WEBHOOK", Color3.fromRGB(130, 180, 255), 102)
+-- ================= TAB 3: WEBHOOK (DISCORD) =================
+local WebhookCard = createHoneyCard(WebhookPage, "🔔 CẤU HÌNH DISCORD WEBHOOK", UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 1, 0))
+
+createHoneyToggle(WebhookCard, 48, "Bật Gửi Thông Báo Về Discord", false, Config.WebhookEnabled, function(state)
+    Config.WebhookEnabled = state
+    saveConfig()
+end)
+
+local WebhookLabel = Instance.new("TextLabel")
+WebhookLabel.Size = UDim2.new(1, -28, 0, 20)
+WebhookLabel.Position = UDim2.new(0, 14, 0, 94)
+WebhookLabel.BackgroundTransparency = 1
+WebhookLabel.Text = "Đường dẫn Discord Webhook URL:"
+WebhookLabel.TextColor3 = C_TEXT_MUTED
+WebhookLabel.Font = Enum.Font.GothamBold
+WebhookLabel.TextSize = 12
+WebhookLabel.TextXAlignment = Enum.TextXAlignment.Left
+WebhookLabel.Parent = WebhookCard
 
 local WebhookInput = Instance.new("TextBox")
-WebhookInput.Size = UDim2.new(1, -16, 0, 28)
-WebhookInput.Position = UDim2.new(0, 8, 0, 2)
-WebhookInput.BackgroundColor3 = Color3.fromRGB(22, 25, 34)
-WebhookInput.PlaceholderText = "Dán link Discord Webhook vào đây..."
-WebhookInput.PlaceholderColor3 = Color3.fromRGB(140, 145, 160)
+WebhookInput.Size = UDim2.new(1, -28, 0, 38)
+WebhookInput.Position = UDim2.new(0, 14, 0, 118)
+WebhookInput.BackgroundColor3 = C_BG_CARD
+WebhookInput.PlaceholderText = "Dán link https://discord.com/api/webhooks/... vào đây"
+WebhookInput.PlaceholderColor3 = Color3.fromRGB(150, 130, 100)
 WebhookInput.Text = Config.WebhookUrl or ""
-WebhookInput.TextColor3 = Color3.fromRGB(240, 240, 245)
+WebhookInput.TextColor3 = C_TEXT_WHITE
 WebhookInput.Font = Enum.Font.Gotham
-WebhookInput.TextSize = 11
+WebhookInput.TextSize = 12
 WebhookInput.ClearTextOnFocus = false
 WebhookInput.TextTruncate = Enum.TextTruncate.AtEnd
-WebhookInput.Parent = WebhookBody
-Instance.new("UICorner", WebhookInput).CornerRadius = UDim.new(0, 6)
-
-local WebhookToggleBtn = Instance.new("TextButton")
-WebhookToggleBtn.Size = UDim2.new(0.46, -6, 0, 32)
-WebhookToggleBtn.Position = UDim2.new(0, 8, 0, 36)
-WebhookToggleBtn.Font = Enum.Font.GothamBold
-WebhookToggleBtn.TextSize = 11
-WebhookToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-WebhookToggleBtn.Parent = WebhookBody
-Instance.new("UICorner", WebhookToggleBtn).CornerRadius = UDim.new(0, 6)
-
-local WebhookTestBtn = Instance.new("TextButton")
-WebhookTestBtn.Size = UDim2.new(0.27, -4, 0, 32)
-WebhookTestBtn.Position = UDim2.new(0.46, 5, 0, 36)
-WebhookTestBtn.BackgroundColor3 = Color3.fromRGB(88, 101, 242)
-WebhookTestBtn.Text = "📨 Test"
-WebhookTestBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-WebhookTestBtn.Font = Enum.Font.GothamBold
-WebhookTestBtn.TextSize = 11
-WebhookTestBtn.Parent = WebhookBody
-Instance.new("UICorner", WebhookTestBtn).CornerRadius = UDim.new(0, 6)
-
-local WebhookReportBtn = Instance.new("TextButton")
-WebhookReportBtn.Size = UDim2.new(0.27, -6, 0, 32)
-WebhookReportBtn.Position = UDim2.new(0.73, 4, 0, 36)
-WebhookReportBtn.BackgroundColor3 = Color3.fromRGB(45, 130, 175)
-WebhookReportBtn.Text = "📊 Stats"
-WebhookReportBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-WebhookReportBtn.Font = Enum.Font.GothamBold
-WebhookReportBtn.TextSize = 11
-WebhookReportBtn.Parent = WebhookBody
-Instance.new("UICorner", WebhookReportBtn).CornerRadius = UDim.new(0, 6)
-
-local function refreshWebhookButton()
-    if Config.WebhookEnabled then
-        WebhookToggleBtn.BackgroundColor3 = Color3.fromRGB(40, 165, 95)
-        WebhookToggleBtn.Text = "Báo Discord: BẬT"
-    else
-        WebhookToggleBtn.BackgroundColor3 = Color3.fromRGB(185, 60, 60)
-        WebhookToggleBtn.Text = "Báo Discord: TẮT"
-    end
-end
-refreshWebhookButton()
+WebhookInput.Parent = WebhookCard
+Instance.new("UICorner", WebhookInput).CornerRadius = UDim.new(0, 8)
+local wiStroke = Instance.new("UIStroke")
+wiStroke.Color = C_GOLD_BORDER
+wiStroke.Thickness = 1.2
+wiStroke.Parent = WebhookInput
 
 WebhookInput.FocusLost:Connect(function()
     Config.WebhookUrl = string.gsub(WebhookInput.Text or "", "%s+", "")
@@ -1202,17 +1766,28 @@ WebhookInput.FocusLost:Connect(function()
     saveConfig()
 end)
 
-WebhookToggleBtn.MouseButton1Click:Connect(function()
-    Config.WebhookUrl = string.gsub(WebhookInput.Text or "", "%s+", "")
-    Config.WebhookEnabled = not Config.WebhookEnabled
-    saveConfig()
-    refreshWebhookButton()
-end)
+local WebhookTestBtn = createHoneyActionBtn(
+    WebhookCard,
+    UDim2.new(0, 14, 0, 180),
+    UDim2.new(0.5, -20, 0, 54),
+    "📨 GỬI TIN NHẮN TEST",
+    C_BTN_GREEN,
+    Color3.fromRGB(36, 112, 42)
+)
+
+local WebhookReportBtn = createHoneyActionBtn(
+    WebhookCard,
+    UDim2.new(0.5, 6, 0, 180),
+    UDim2.new(0.5, -20, 0, 54),
+    "📊 GỬI BÁO CÁO STATS",
+    C_BTN_ORANGE,
+    Color3.fromRGB(138, 86, 18)
+)
 
 WebhookTestBtn.MouseButton1Click:Connect(function()
     Config.WebhookUrl = string.gsub(WebhookInput.Text or "", "%s+", "")
     saveConfig()
-    WebhookTestBtn.Text = "⏳..."
+    WebhookTestBtn.Text = "⏳ ĐANG GỬI..."
     task.spawn(function()
         local ok = sendDiscordWebhook(
             "✅ Kết Nối Webhook Thành Công!",
@@ -1220,10 +1795,10 @@ WebhookTestBtn.MouseButton1Click:Connect(function()
             5793266,
             true
         )
-        WebhookTestBtn.Text = ok and "✅ OK!" or "❌ Lỗi!"
+        WebhookTestBtn.Text = ok and "✅ GỬI THÀNH CÔNG!" or "❌ LỖI WEBHOOK!"
         task.wait(1.5)
         if WebhookTestBtn and WebhookTestBtn.Parent then
-            WebhookTestBtn.Text = "📨 Test"
+            WebhookTestBtn.Text = "📨 GỬI TIN NHẮN TEST"
         end
     end)
 end)
@@ -1231,7 +1806,7 @@ end)
 WebhookReportBtn.MouseButton1Click:Connect(function()
     Config.WebhookUrl = string.gsub(WebhookInput.Text or "", "%s+", "")
     saveConfig()
-    WebhookReportBtn.Text = "⏳..."
+    WebhookReportBtn.Text = "⏳ ĐANG GỬI..."
     task.spawn(function()
         local ok = sendDiscordWebhook(
             "📊 Báo Cáo Thống Kê Farm",
@@ -1239,246 +1814,218 @@ WebhookReportBtn.MouseButton1Click:Connect(function()
             3447003,
             true
         )
-        WebhookReportBtn.Text = ok and "✅ OK!" or "❌ Lỗi!"
+        WebhookReportBtn.Text = ok and "✅ ĐÃ GỬI STATS!" or "❌ LỖI WEBHOOK!"
         task.wait(1.5)
         if WebhookReportBtn and WebhookReportBtn.Parent then
-            WebhookReportBtn.Text = "📊 Stats"
+            WebhookReportBtn.Text = "📊 GỬI BÁO CÁO STATS"
         end
     end)
 end)
 
--- ================= 4. MỤC AUTO VICIOUS =================
-local _, AutoViciousBody = createCollapsibleSection(4, "⚔️ AUTO VICIOUS", Color3.fromRGB(130, 210, 255), 288)
+-- ================= TAB 4: MISC (AUTO BAY, AUTO CLAIM HIVE, PHÍM TẮT & AVATAR ID) =================
+local MiscCard = createHoneyCard(MiscPage, "⚙️ CÀI ĐẶT BỔ SUNG & TIỆN ÍCH", UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 1, 0))
 
--- 4.1 Nút bật/tắt Auto Hop (AutoExec)
-local AutoHopBtn = Instance.new("TextButton")
-AutoHopBtn.Size = UDim2.new(1, -14, 0, 32)
-AutoHopBtn.Position = UDim2.new(0, 7, 0, 2)
-AutoHopBtn.Font = Enum.Font.GothamBold
-AutoHopBtn.TextSize = 13
-AutoHopBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-AutoHopBtn.Parent = AutoViciousBody
-Instance.new("UICorner", AutoHopBtn).CornerRadius = UDim.new(0, 7)
-
-local function refreshAutoHopButton()
-    if Config.AutoHop then
-        AutoHopBtn.BackgroundColor3 = Color3.fromRGB(40, 165, 95)
-        AutoHopBtn.Text = "Auto Hop (AutoExec): BẬT"
-    else
-        AutoHopBtn.BackgroundColor3 = Color3.fromRGB(185, 60, 60)
-        AutoHopBtn.Text = "Auto Hop (AutoExec): TẮT"
+createHoneyToggle(MiscCard, 40, "Auto Bay Vicious", false, Config.AutoTween, function(state)
+    Config.AutoTween = state
+    saveConfig()
+    if Config.AutoTween then
+        autoTweenedPos = nil
+        updateRadar()
+    elseif isTweening then
+        stopTween()
     end
-end
-refreshAutoHopButton()
+end)
 
--- 4.2 Nút bật/tắt Auto Kill
-local AutoKillBtn = Instance.new("TextButton")
-AutoKillBtn.Size = UDim2.new(1, -14, 0, 32)
-AutoKillBtn.Position = UDim2.new(0, 7, 0, 39)
-AutoKillBtn.Font = Enum.Font.GothamBold
-AutoKillBtn.TextSize = 13
-AutoKillBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-AutoKillBtn.Parent = AutoViciousBody
-Instance.new("UICorner", AutoKillBtn).CornerRadius = UDim.new(0, 7)
-
-local function refreshAutoKillButton()
-    if Config.AutoKill then
-        AutoKillBtn.BackgroundColor3 = Color3.fromRGB(40, 165, 95)
-        AutoKillBtn.Text = "⚔️ Auto Kill: BẬT"
+createHoneyToggle(MiscCard, 74, "Auto Claim Hive", true, Config.AutoClaimHive, function(state)
+    Config.AutoClaimHive = state
+    saveConfig()
+    if Config.AutoClaimHive and not getPlayerHive() and findVicious() then
+        task.spawn(function()
+            flyAndClaimHive(false)
+            updateRadar()
+        end)
     else
-        AutoKillBtn.BackgroundColor3 = Color3.fromRGB(185, 60, 60)
-        AutoKillBtn.Text = "⚔️ Auto Kill: TẮT"
+        updateRadar()
     end
-end
-refreshAutoKillButton()
-
--- 4.3 Nút Tween thủ công tới Vicious Bee
-local TweenBtn = Instance.new("TextButton")
-TweenBtn.Size = UDim2.new(1, -14, 0, 32)
-TweenBtn.Position = UDim2.new(0, 7, 0, 76)
-TweenBtn.BackgroundColor3 = Color3.fromRGB(55, 115, 235)
-TweenBtn.Font = Enum.Font.GothamBold
-TweenBtn.TextSize = 13
-TweenBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-TweenBtn.Text = "🚀 Tween tới Vicious Bee"
-TweenBtn.Parent = AutoViciousBody
-Instance.new("UICorner", TweenBtn).CornerRadius = UDim.new(0, 7)
-
--- 4.4 Bảng tăng chỉnh tốc độ Tween
-local SpeedBox = Instance.new("Frame")
-SpeedBox.Size = UDim2.new(1, -14, 0, 52)
-SpeedBox.Position = UDim2.new(0, 7, 0, 113)
-SpeedBox.BackgroundColor3 = Color3.fromRGB(36, 40, 52)
-SpeedBox.BorderSizePixel = 0
-SpeedBox.Parent = AutoViciousBody
-Instance.new("UICorner", SpeedBox).CornerRadius = UDim.new(0, 7)
-
-local SpeedLabel = Instance.new("TextLabel")
-SpeedLabel.Size = UDim2.new(1, -80, 0, 22)
-SpeedLabel.Position = UDim2.new(0, 10, 0, 3)
-SpeedLabel.BackgroundTransparency = 1
-SpeedLabel.TextColor3 = Color3.fromRGB(230, 230, 230)
-SpeedLabel.Font = Enum.Font.GothamSemibold
-SpeedLabel.TextSize = 12
-SpeedLabel.TextXAlignment = Enum.TextXAlignment.Left
-SpeedLabel.Parent = SpeedBox
-
-local MinusBtn = Instance.new("TextButton")
-MinusBtn.Size = UDim2.new(0, 26, 0, 20)
-MinusBtn.Position = UDim2.new(1, -64, 0, 4)
-MinusBtn.BackgroundColor3 = Color3.fromRGB(50, 55, 68)
-MinusBtn.Text = "-"
-MinusBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-MinusBtn.Font = Enum.Font.GothamBold
-MinusBtn.TextSize = 14
-MinusBtn.Parent = SpeedBox
-Instance.new("UICorner", MinusBtn).CornerRadius = UDim.new(0, 5)
-
-local PlusBtn = Instance.new("TextButton")
-PlusBtn.Size = UDim2.new(0, 26, 0, 20)
-PlusBtn.Position = UDim2.new(1, -34, 0, 4)
-PlusBtn.BackgroundColor3 = Color3.fromRGB(50, 55, 68)
-PlusBtn.Text = "+"
-PlusBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-PlusBtn.Font = Enum.Font.GothamBold
-PlusBtn.TextSize = 14
-PlusBtn.Parent = SpeedBox
-Instance.new("UICorner", PlusBtn).CornerRadius = UDim.new(0, 5)
-
-local SliderBar = Instance.new("Frame")
-SliderBar.Size = UDim2.new(1, -24, 0, 8)
-SliderBar.Position = UDim2.new(0, 12, 0, 33)
-SliderBar.BackgroundColor3 = Color3.fromRGB(55, 60, 75)
-SliderBar.BorderSizePixel = 0
-SliderBar.Parent = SpeedBox
-Instance.new("UICorner", SliderBar).CornerRadius = UDim.new(1, 0)
-
-local SliderFill = Instance.new("Frame")
-SliderFill.Size = UDim2.new(0.5, 0, 1, 0)
-SliderFill.BackgroundColor3 = Color3.fromRGB(65, 145, 255)
-SliderFill.BorderSizePixel = 0
-SliderFill.Parent = SliderBar
-Instance.new("UICorner", SliderFill).CornerRadius = UDim.new(1, 0)
-
-local SliderKnob = Instance.new("Frame")
-SliderKnob.Size = UDim2.new(0, 16, 0, 16)
-SliderKnob.Position = UDim2.new(0.5, -8, 0.5, -8)
-SliderKnob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-SliderKnob.BorderSizePixel = 0
-SliderKnob.Parent = SliderBar
-Instance.new("UICorner", SliderKnob).CornerRadius = UDim.new(1, 0)
-
--- 4.5 Bảng chỉnh thời gian chờ (Chờ quét & Chờ Hop)
-local DelayRow = Instance.new("Frame")
-DelayRow.Size = UDim2.new(1, -14, 0, 46)
-DelayRow.Position = UDim2.new(0, 7, 0, 170)
-DelayRow.BackgroundTransparency = 1
-DelayRow.Parent = AutoViciousBody
-
-local function createDelayControl(parent, posX, widthScale, titleText)
-    local box = Instance.new("Frame")
-    box.Size = UDim2.new(widthScale, -3, 1, 0)
-    box.Position = UDim2.new(posX, posX > 0 and 3 or 0, 0, 0)
-    box.BackgroundColor3 = Color3.fromRGB(36, 40, 52)
-    box.BorderSizePixel = 0
-    box.Parent = parent
-    Instance.new("UICorner", box).CornerRadius = UDim.new(0, 7)
-
-    local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, -8, 0, 18)
-    lbl.Position = UDim2.new(0, 4, 0, 3)
-    lbl.BackgroundTransparency = 1
-    lbl.Text = titleText
-    lbl.TextColor3 = Color3.fromRGB(210, 215, 230)
-    lbl.Font = Enum.Font.GothamSemibold
-    lbl.TextSize = 11
-    lbl.Parent = box
-
-    local subBtn = Instance.new("TextButton")
-    subBtn.Size = UDim2.new(0, 28, 0, 18)
-    subBtn.Position = UDim2.new(0, 8, 0, 23)
-    subBtn.BackgroundColor3 = Color3.fromRGB(50, 55, 68)
-    subBtn.Text = "-"
-    subBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    subBtn.Font = Enum.Font.GothamBold
-    subBtn.TextSize = 13
-    subBtn.Parent = box
-    Instance.new("UICorner", subBtn).CornerRadius = UDim.new(0, 5)
-
-    local valLbl = Instance.new("TextLabel")
-    valLbl.Size = UDim2.new(1, -72, 0, 18)
-    valLbl.Position = UDim2.new(0, 36, 0, 23)
-    valLbl.BackgroundTransparency = 1
-    valLbl.TextColor3 = Color3.fromRGB(130, 220, 255)
-    valLbl.Font = Enum.Font.GothamBold
-    valLbl.TextSize = 12
-    valLbl.Parent = box
-
-    local addBtn = Instance.new("TextButton")
-    addBtn.Size = UDim2.new(0, 28, 0, 18)
-    addBtn.Position = UDim2.new(1, -36, 0, 23)
-    addBtn.BackgroundColor3 = Color3.fromRGB(50, 55, 68)
-    addBtn.Text = "+"
-    addBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    addBtn.Font = Enum.Font.GothamBold
-    addBtn.TextSize = 13
-    addBtn.Parent = box
-    Instance.new("UICorner", addBtn).CornerRadius = UDim.new(0, 5)
-
-    return valLbl, subBtn, addBtn
-end
-
-local ScanValLabel, ScanMinusBtn, ScanPlusBtn = createDelayControl(DelayRow, 0, 0.5, "⏱️ Chờ quét map")
-local HopValLabel, HopMinusBtn, HopPlusBtn = createDelayControl(DelayRow, 0.5, 0.5, "⏳ Chờ Hop server")
-
-local function refreshDelayLabels()
-    ScanValLabel.Text = tostring(Config.ScanDelay) .. "s"
-    HopValLabel.Text = tostring(Config.HopDelay) .. "s"
-end
-refreshDelayLabels()
-
-ScanMinusBtn.MouseButton1Click:Connect(function()
-    Config.ScanDelay = math.clamp(Config.ScanDelay - 1, MIN_SCAN_DELAY, MAX_SCAN_DELAY)
-    refreshDelayLabels()
-    saveConfig()
-end)
-ScanPlusBtn.MouseButton1Click:Connect(function()
-    Config.ScanDelay = math.clamp(Config.ScanDelay + 1, MIN_SCAN_DELAY, MAX_SCAN_DELAY)
-    refreshDelayLabels()
-    saveConfig()
 end)
 
-HopMinusBtn.MouseButton1Click:Connect(function()
-    Config.HopDelay = math.clamp(Config.HopDelay - 1, MIN_HOP_DELAY, MAX_HOP_DELAY)
-    refreshDelayLabels()
-    saveConfig()
+-- Mục chỉnh phím tắt bật/tắt Menu ở MISC
+local KeybindRow = Instance.new("Frame")
+KeybindRow.Size = UDim2.new(1, -24, 0, 30)
+KeybindRow.Position = UDim2.new(0, 12, 0, 108)
+KeybindRow.BackgroundTransparency = 1
+KeybindRow.Parent = MiscCard
+
+local KeybindTitle = Instance.new("TextLabel")
+KeybindTitle.Size = UDim2.new(1, -155, 1, 0)
+KeybindTitle.BackgroundTransparency = 1
+KeybindTitle.Text = "⌨️ Phím bật/tắt Menu:"
+KeybindTitle.TextColor3 = C_TEXT_WHITE
+KeybindTitle.Font = Enum.Font.GothamBold
+KeybindTitle.TextSize = 13
+KeybindTitle.TextXAlignment = Enum.TextXAlignment.Left
+KeybindTitle.Parent = KeybindRow
+
+local KeybindBtn = Instance.new("TextButton")
+KeybindBtn.Size = UDim2.new(0, 148, 0, 26)
+KeybindBtn.Position = UDim2.new(1, -148, 0.5, -13)
+KeybindBtn.BackgroundColor3 = C_BG_CARD
+KeybindBtn.Text = "[ " .. Config.ToggleKey .. " ]"
+KeybindBtn.TextColor3 = C_GOLD_BRIGHT
+KeybindBtn.Font = Enum.Font.GothamBlack
+KeybindBtn.TextSize = 12
+KeybindBtn.AutoButtonColor = false
+KeybindBtn.Parent = KeybindRow
+Instance.new("UICorner", KeybindBtn).CornerRadius = UDim.new(0, 8)
+
+local kbStroke = Instance.new("UIStroke")
+kbStroke.Color = C_GOLD_BORDER
+kbStroke.Thickness = 1.2
+kbStroke.Parent = KeybindBtn
+
+local isListeningKeybind = false
+KeybindBtn.MouseButton1Click:Connect(function()
+    if isListeningKeybind then return end
+    isListeningKeybind = true
+    KeybindBtn.Text = "[ Nhấn phím... ]"
+    KeybindBtn.TextColor3 = Color3.fromRGB(130, 245, 165)
+    kbStroke.Color = Color3.fromRGB(130, 245, 165)
 end)
-HopPlusBtn.MouseButton1Click:Connect(function()
-    Config.HopDelay = math.clamp(Config.HopDelay + 1, MIN_HOP_DELAY, MAX_HOP_DELAY)
-    refreshDelayLabels()
+
+-- Mục dán ID ảnh Avatar ngoài Hub ở MISC
+local AvatarRow = Instance.new("Frame")
+AvatarRow.Size = UDim2.new(1, -24, 0, 30)
+AvatarRow.Position = UDim2.new(0, 12, 0, 142)
+AvatarRow.BackgroundTransparency = 1
+AvatarRow.Parent = MiscCard
+
+local AvatarRowTitle = Instance.new("TextLabel")
+AvatarRowTitle.Size = UDim2.new(1, -155, 1, 0)
+AvatarRowTitle.BackgroundTransparency = 1
+AvatarRowTitle.Text = "🖼️ ID Ảnh Avatar:"
+AvatarRowTitle.TextColor3 = C_TEXT_WHITE
+AvatarRowTitle.Font = Enum.Font.GothamBold
+AvatarRowTitle.TextSize = 13
+AvatarRowTitle.TextXAlignment = Enum.TextXAlignment.Left
+AvatarRowTitle.Parent = AvatarRow
+
+local AvatarIdInput = Instance.new("TextBox")
+AvatarIdInput.Size = UDim2.new(0, 148, 0, 26)
+AvatarIdInput.Position = UDim2.new(1, -148, 0.5, -13)
+AvatarIdInput.BackgroundColor3 = C_BG_CARD
+AvatarIdInput.PlaceholderText = "Dán ID ảnh Roblox..."
+AvatarIdInput.PlaceholderColor3 = Color3.fromRGB(150, 130, 100)
+AvatarIdInput.Text = Config.ToggleImageId or ""
+AvatarIdInput.TextColor3 = C_GOLD_BRIGHT
+AvatarIdInput.Font = Enum.Font.GothamBold
+AvatarIdInput.TextSize = 11
+AvatarIdInput.ClearTextOnFocus = false
+AvatarIdInput.TextTruncate = Enum.TextTruncate.AtEnd
+AvatarIdInput.Parent = AvatarRow
+Instance.new("UICorner", AvatarIdInput).CornerRadius = UDim.new(0, 8)
+local avStroke = Instance.new("UIStroke")
+avStroke.Color = C_GOLD_BORDER
+avStroke.Thickness = 1.2
+avStroke.Parent = AvatarIdInput
+
+AvatarIdInput.FocusLost:Connect(function()
+    Config.ToggleImageId = string.gsub(AvatarIdInput.Text or "", "%s+", "")
+    AvatarIdInput.Text = Config.ToggleImageId
     saveConfig()
+    applyCircleImage()
 end)
 
--- 4.6 Ô Hop Server riêng lẻ ở dưới cùng trong mục AUTO VICIOUS
-local ManualHopBtn = Instance.new("TextButton")
-ManualHopBtn.Size = UDim2.new(1, -14, 0, 34)
-ManualHopBtn.Position = UDim2.new(0, 7, 0, 222)
-ManualHopBtn.BackgroundColor3 = Color3.fromRGB(225, 130, 35)
-ManualHopBtn.Font = Enum.Font.GothamBold
-ManualHopBtn.TextSize = 13
-ManualHopBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-ManualHopBtn.Text = "🔄 Hop Server Ngay (1 Lần)"
-ManualHopBtn.Parent = AutoViciousBody
-Instance.new("UICorner", ManualHopBtn).CornerRadius = UDim.new(0, 7)
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if not ScreenGui or not ScreenGui.Parent then return end
 
-updateMainFrameHeight()
+    if isListeningKeybind and input.UserInputType == Enum.UserInputType.Keyboard then
+        if input.KeyCode ~= Enum.KeyCode.Unknown then
+            if input.KeyCode ~= Enum.KeyCode.Escape then
+                Config.ToggleKey = input.KeyCode.Name
+                saveConfig()
+            end
+            isListeningKeybind = false
+            KeybindBtn.Text = "[ " .. Config.ToggleKey .. " ]"
+            KeybindBtn.TextColor3 = C_GOLD_BRIGHT
+            kbStroke.Color = C_GOLD_BORDER
+        end
+        return
+    end
 
--- Xử lý thanh chỉnh tốc độ
+    if not gameProcessed and input.UserInputType == Enum.UserInputType.Keyboard then
+        local targetKey = Enum.KeyCode[Config.ToggleKey] or Enum.KeyCode.RightControl
+        if input.KeyCode == targetKey then
+            toggleMenuVisibility()
+        end
+    end
+end)
+
+local ClaimNowBtn = createHoneyActionBtn(
+    MiscCard,
+    UDim2.new(0, 14, 0, 178),
+    UDim2.new(0.5, -20, 0, 40),
+    "🏠 BAY CLAIM HIVE\nNGAY LẬP TỨC",
+    C_BTN_GREEN,
+    Color3.fromRGB(36, 112, 42)
+)
+
+local ClearCacheBtn = createHoneyActionBtn(
+    MiscCard,
+    UDim2.new(0.5, 6, 0, 178),
+    UDim2.new(0.5, -20, 0, 40),
+    "🧹 XÓA CACHE\nSERVER ĐÃ HOP",
+    C_BTN_ORANGE,
+    Color3.fromRGB(138, 86, 18)
+)
+
+local CloseMenuBtn = createHoneyActionBtn(
+    MiscCard,
+    UDim2.new(0, 14, 0, 224),
+    UDim2.new(1, -28, 0, 38),
+    "❌ TẮT HOÀN TOÀN SCRIPT & ĐÓNG MENU",
+    C_BTN_RED,
+    Color3.fromRGB(120, 32, 28)
+)
+
+ClaimNowBtn.MouseButton1Click:Connect(function()
+    selectTab("MAIN")
+    task.spawn(function()
+        StatusLabel.Text = "Trạng thái: Đang bay ra Claim Hive..."
+        flyAndClaimHive(true)
+        updateRadar()
+    end)
+end)
+
+ClearCacheBtn.MouseButton1Click:Connect(function()
+    if writefile then
+        pcall(function()
+            writefile(VISITED_FILE, HttpService:JSONEncode({ timestamp = os.time(), servers = {} }))
+        end)
+    end
+    ClearCacheBtn.Text = "✅ ĐÃ XÓA SẠCH\nCACHE SERVER!"
+    task.wait(1.4)
+    if ClearCacheBtn and ClearCacheBtn.Parent then
+        ClearCacheBtn.Text = "🧹 XÓA CACHE\nSERVER ĐÃ HOP"
+    end
+end)
+
+CloseMenuBtn.MouseButton1Click:Connect(function()
+    Config.AutoHop = false
+    Config.AutoKill = false
+    saveStats()
+    stopTween()
+    ScreenGui:Destroy()
+end)
+
+-- Mở mặc định Tab MAIN
+selectTab("MAIN")
+
+-- ================= XỬ LÝ THANH TRƯỢT TỐC ĐỘ TWEEN =================
 local function setTweenSpeed(newSpeed, shouldSave)
     Config.TweenSpeed = math.clamp(math.floor(newSpeed + 0.5), MIN_SPEED, MAX_SPEED)
     local ratio = (Config.TweenSpeed - MIN_SPEED) / (MAX_SPEED - MIN_SPEED)
     SliderFill.Size = UDim2.new(ratio, 0, 1, 0)
-    SliderKnob.Position = UDim2.new(ratio, -8, 0.5, -8)
+    SliderKnob.Position = UDim2.new(ratio, -8, 0.5, -9)
     SpeedLabel.Text = "Tốc độ Tween: " .. tostring(Config.TweenSpeed) .. " studs/s"
     if shouldSave then saveConfig() end
 end
@@ -1508,13 +2055,6 @@ UserInputService.InputEnded:Connect(function(input)
     end
 end)
 
-MinusBtn.MouseButton1Click:Connect(function()
-    setTweenSpeed(Config.TweenSpeed - 5, true)
-end)
-PlusBtn.MouseButton1Click:Connect(function()
-    setTweenSpeed(Config.TweenSpeed + 5, true)
-end)
-
 -- ================= LOGIC HOP SERVER AN TOÀN CHỐNG CRASH =================
 local isHopping = false
 local teleportFailed = false
@@ -1538,11 +2078,11 @@ local function startServerHop(isManual)
             if not Config.AutoHop then
                 isHopping = false
                 StatusLabel.Text = "Trạng thái: Đã dừng Auto Hop"
-                StatusLabel.TextColor3 = Color3.fromRGB(255, 110, 110)
+                StatusLabel.TextColor3 = Color3.fromRGB(255, 130, 120)
                 return
             end
             StatusLabel.Text = string.format("Trạng thái: Hop server sau %ds...", sec)
-            StatusLabel.TextColor3 = Color3.fromRGB(255, 195, 90)
+            StatusLabel.TextColor3 = C_GOLD_BRIGHT
             task.wait(1)
         end
     end
@@ -1553,9 +2093,9 @@ local function startServerHop(isManual)
 
     while isManual or Config.AutoHop do
         StatusLabel.Text = "Trạng thái: Đang lấy danh sách server..."
-        StatusLabel.TextColor3 = Color3.fromRGB(255, 190, 80)
+        StatusLabel.TextColor3 = C_GOLD_BRIGHT
         if isManual then
-            ManualHopBtn.Text = "⏳ Đang tìm server..."
+            ManualHopBtn.Text = "⏳ ĐANG\nTÌM..."
         end
 
         local url = string.format(
@@ -1599,7 +2139,7 @@ local function startServerHop(isManual)
 
                         StatusLabel.Text = "Trạng thái: Đang vào server mới..."
                         if isManual then
-                            ManualHopBtn.Text = "⏳ Đang chuyển server..."
+                            ManualHopBtn.Text = "⏳ ĐANG\nCHUYỂN..."
                         end
 
                         pcall(function()
@@ -1646,17 +2186,17 @@ local function startServerHop(isManual)
 end
 
 -- Quét, cập nhật trạng thái lên Menu & gửi Webhook khi phát hiện / tiêu diệt Vicious
-local function updateRadar()
+function updateRadar()
     if isClaimingHive then
         StatusLabel.Text = "Trạng thái: Đang bay ra Claim Hive..."
-        StatusLabel.TextColor3 = Color3.fromRGB(255, 220, 100)
+        StatusLabel.TextColor3 = C_GOLD_BRIGHT
         return findVicious()
     end
 
     local found, vType, vPos = findVicious()
     if found and vPos then
         local field = getFieldName(vPos)
-        FieldLabel.Text = "Field: " .. field
+        FieldLabel.Text = field
 
         if not reportedCurrentVicious then
             reportedCurrentVicious = true
@@ -1677,7 +2217,7 @@ local function updateRadar()
         if Config.AutoClaimHive and not getPlayerHive() then
             isReadyToAttack = false
             StatusLabel.Text = "Trạng thái: Đang chờ Claim Hive..."
-            StatusLabel.TextColor3 = Color3.fromRGB(255, 220, 100)
+            StatusLabel.TextColor3 = C_GOLD_BRIGHT
             return true, vPos
         end
 
@@ -1687,14 +2227,14 @@ local function updateRadar()
         else
             StatusLabel.Text = vType == "Thorn" and "Trạng thái: Thấy Gai Vicious!" or "Trạng thái: ĐÃ THẤY VICIOUS!"
         end
-        StatusLabel.TextColor3 = Color3.fromRGB(90, 255, 130)
+        StatusLabel.TextColor3 = Color3.fromRGB(115, 255, 130)
 
         if Config.AutoTween and not Config.AutoKill and not isTweening then
             if not autoTweenedPos or (vPos - autoTweenedPos).Magnitude > 65 then
                 autoTweenedPos = vPos
-                TweenBtn.Text = "⏹ Đang tự bay... (Bấm để dừng)"
+                TweenBtn.Text = "⏹ DỪNG\nBAY"
                 tweenToPosition(vPos, function()
-                    TweenBtn.Text = "🚀 Tween tới Vicious Bee"
+                    TweenBtn.Text = "▶ BAY TỚI\nVICIOUS"
                 end)
             end
         end
@@ -1724,11 +2264,48 @@ local function updateRadar()
         autoTweenedPos = nil
         isReadyToAttack = false
         StatusLabel.Text = Config.AutoHop and "Trạng thái: Không có - Chuẩn bị Hop" or "Trạng thái: Không có Vicious Bee"
-        StatusLabel.TextColor3 = Color3.fromRGB(255, 110, 110)
-        FieldLabel.Text = "Field: Không có"
+        StatusLabel.TextColor3 = Color3.fromRGB(255, 135, 125)
+        FieldLabel.Text = "Không có"
         return false, nil
     end
 end
+
+-- ================= SỰ KIỆN 2 NÚT 3D LỚN Ở GÓC PHẢI =================
+TweenBtn.MouseButton1Click:Connect(function()
+    if isTweening then
+        stopTween()
+        TweenBtn.Text = "▶ BAY TỚI\nVICIOUS"
+        return
+    end
+
+    local found, _, vPos = findVicious()
+    if found and vPos then
+        task.spawn(function()
+            if Config.AutoClaimHive and not getPlayerHive() then
+                StatusLabel.Text = "Trạng thái: Claim Hive trước khi bay..."
+                flyAndClaimHive(false)
+            end
+            local stillFound, _, latestPos = findVicious()
+            if stillFound and latestPos then
+                autoTweenedPos = latestPos
+                TweenBtn.Text = "⏹ DỪNG\nBAY"
+                tweenToPosition(latestPos, function()
+                    TweenBtn.Text = "▶ BAY TỚI\nVICIOUS"
+                end)
+            end
+        end)
+    else
+        TweenBtn.Text = "❌ KHÔNG\nTHẤY!"
+        task.wait(1.5)
+        TweenBtn.Text = "▶ BAY TỚI\nVICIOUS"
+    end
+end)
+
+ManualHopBtn.MouseButton1Click:Connect(function()
+    task.spawn(function()
+        startServerHop(true)
+    end)
+end)
 
 -- ================= BỘ ĐẾM THỜI GIAN & STINGER REAL-TIME =================
 task.spawn(function()
@@ -1748,118 +2325,6 @@ task.spawn(function()
     end
 end)
 
--- ================= SỰ KIỆN CÁC NÚT BẤM & MENU "..." =================
-AutoTweenBtn.MouseButton1Click:Connect(function()
-    Config.AutoTween = not Config.AutoTween
-    saveConfig()
-    refreshAutoTweenButton()
-    if Config.AutoTween then
-        autoTweenedPos = nil
-        updateRadar()
-    elseif isTweening then
-        stopTween()
-        TweenBtn.Text = "🚀 Tween tới Vicious Bee"
-    end
-end)
-
-AutoClaimBtn.MouseButton1Click:Connect(function()
-    Config.AutoClaimHive = not Config.AutoClaimHive
-    saveConfig()
-    refreshAutoClaimButton()
-    if Config.AutoClaimHive and not getPlayerHive() and findVicious() then
-        task.spawn(function()
-            flyAndClaimHive(false)
-            updateRadar()
-        end)
-    else
-        updateRadar()
-    end
-end)
-
-ClaimNowOption.MouseButton1Click:Connect(function()
-    MorePanel.Visible = false
-    MoreBtn.BackgroundColor3 = Color3.fromRGB(48, 53, 68)
-    task.spawn(function()
-        StatusLabel.Text = "Trạng thái: Đang bay ra Claim Hive..."
-        flyAndClaimHive(true)
-        updateRadar()
-    end)
-end)
-
-ClearCacheOption.MouseButton1Click:Connect(function()
-    MorePanel.Visible = false
-    MoreBtn.BackgroundColor3 = Color3.fromRGB(48, 53, 68)
-    if writefile then
-        pcall(function()
-            writefile(VISITED_FILE, HttpService:JSONEncode({ timestamp = os.time(), servers = {} }))
-        end)
-    end
-    ClearCacheOption.Text = "✅ Đã xóa Cache!"
-    task.wait(1.2)
-    ClearCacheOption.Text = "🧹 Xóa Cache Server Hop"
-end)
-
-CloseMenuOption.MouseButton1Click:Connect(function()
-    Config.AutoHop = false
-    Config.AutoKill = false
-    saveStats()
-    stopTween()
-    ScreenGui:Destroy()
-end)
-
-AutoHopBtn.MouseButton1Click:Connect(function()
-    Config.AutoHop = not Config.AutoHop
-    saveConfig()
-    refreshAutoHopButton()
-    local found = updateRadar()
-    if Config.AutoHop and not found then
-        task.spawn(function() startServerHop(false) end)
-    end
-end)
-
-AutoKillBtn.MouseButton1Click:Connect(function()
-    Config.AutoKill = not Config.AutoKill
-    saveConfig()
-    refreshAutoKillButton()
-    updateRadar()
-end)
-
-TweenBtn.MouseButton1Click:Connect(function()
-    if isTweening then
-        stopTween()
-        TweenBtn.Text = "🚀 Tween tới Vicious Bee"
-        return
-    end
-
-    local found, _, vPos = findVicious()
-    if found and vPos then
-        task.spawn(function()
-            if Config.AutoClaimHive and not getPlayerHive() then
-                StatusLabel.Text = "Trạng thái: Claim Hive trước khi bay..."
-                flyAndClaimHive(false)
-            end
-            local stillFound, _, latestPos = findVicious()
-            if stillFound and latestPos then
-                autoTweenedPos = latestPos
-                TweenBtn.Text = "⏹ Đang bay... (Bấm để dừng)"
-                tweenToPosition(latestPos, function()
-                    TweenBtn.Text = "🚀 Tween tới Vicious Bee"
-                end)
-            end
-        end)
-    else
-        TweenBtn.Text = "❌ Không tìm thấy Vicious!"
-        task.wait(1.5)
-        TweenBtn.Text = "🚀 Tween tới Vicious Bee"
-    end
-end)
-
-ManualHopBtn.MouseButton1Click:Connect(function()
-    task.spawn(function()
-        startServerHop(true)
-    end)
-end)
-
 -- ================= LUỒNG CHÍNH TUẦN TỰ: QUÉT -> CLAIM HIVE -> BAY LÊN VICIOUS =================
 task.spawn(function()
     if not LocalPlayer.Character then
@@ -1871,14 +2336,14 @@ task.spawn(function()
 
     for sec = Config.ScanDelay, 1, -1 do
         StatusLabel.Text = string.format("Trạng thái: Chờ ổn định map (%ds)...", sec)
-        StatusLabel.TextColor3 = Color3.fromRGB(255, 220, 100)
+        StatusLabel.TextColor3 = C_GOLD_BRIGHT
         task.wait(1)
     end
 
     local found, _, vPos = findVicious()
 
     if found then
-        FieldLabel.Text = "Field: " .. getFieldName(vPos)
+        FieldLabel.Text = getFieldName(vPos)
         local sound = Instance.new("Sound")
         sound.SoundId = "rbxassetid://4590662766"
         sound.Volume = 2
@@ -1888,7 +2353,7 @@ task.spawn(function()
 
         if Config.AutoClaimHive and not getPlayerHive() then
             StatusLabel.Text = "Trạng thái: Thấy Vicious -> Bay Claim Hive..."
-            StatusLabel.TextColor3 = Color3.fromRGB(255, 220, 100)
+            StatusLabel.TextColor3 = C_GOLD_BRIGHT
             flyAndClaimHive(false)
         end
 
@@ -1896,8 +2361,8 @@ task.spawn(function()
         updateRadar()
     else
         StatusLabel.Text = Config.AutoHop and "Trạng thái: Không có Vicious -> Đang Hop..." or "Trạng thái: Không có Vicious Bee"
-        StatusLabel.TextColor3 = Color3.fromRGB(255, 110, 110)
-        FieldLabel.Text = "Field: Không có"
+        StatusLabel.TextColor3 = Color3.fromRGB(255, 135, 125)
+        FieldLabel.Text = "Không có"
 
         if Config.AutoHop then
             startServerHop(false)
