@@ -14,6 +14,54 @@ local PlaceId = game.PlaceId
 local CONFIG_FILE = "vicious_hop_config.json"
 local VISITED_FILE = "vicious_visited_servers.json"
 local STATS_FILE = "vicious_stats.json"
+local AVATAR_CACHE_FILE = "kiet_maximus_avatar_embedded.png"
+
+-- Dữ liệu ảnh Avatar gốc được nhúng trực tiếp vào nút tắt/mở menu
+local EMBEDDED_AVATAR_B64 = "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"
+
+local B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local B64_LOOKUP = {}
+for i = 1, #B64_CHARS do
+    B64_LOOKUP[string.byte(B64_CHARS, i)] = i - 1
+end
+
+local function decodeBase64(str)
+    if crypt and crypt.base64decode then
+        local ok, res = pcall(crypt.base64decode, str)
+        if ok and res and #res > 0 then return res end
+    end
+    if syn and syn.crypt and syn.crypt.base64 and syn.crypt.base64.decode then
+        local ok, res = pcall(syn.crypt.base64.decode, str)
+        if ok and res and #res > 0 then return res end
+    end
+
+    local out = {}
+    local idx = 1
+    local len = #str
+    for i = 1, len, 4 do
+        local b1 = B64_LOOKUP[string.byte(str, i)] or 0
+        local b2 = B64_LOOKUP[string.byte(str, i + 1)] or 0
+        local c3 = string.byte(str, i + 2)
+        local c4 = string.byte(str, i + 3)
+        local b3 = (c3 and c3 ~= 61) and (B64_LOOKUP[c3] or 0) or 0
+        local b4 = (c4 and c4 ~= 61) and (B64_LOOKUP[c4] or 0) or 0
+
+        local n = b1 * 262144 + b2 * 4096 + b3 * 64 + b4
+        local byte1 = math.floor(n / 65536) % 256
+        local byte2 = math.floor(n / 256) % 256
+        local byte3 = n % 256
+
+        if c3 == 61 then
+            out[idx] = string.char(byte1)
+        elseif c4 == 61 then
+            out[idx] = string.char(byte1, byte2)
+        else
+            out[idx] = string.char(byte1, byte2, byte3)
+        end
+        idx = idx + 1
+    end
+    return table.concat(out)
+end
 
 local MIN_SPEED, MAX_SPEED = 20, 150
 local MIN_SCAN_DELAY, MAX_SCAN_DELAY = 2, 20
@@ -31,7 +79,7 @@ local Config = {
     ScanDelay = 5,
     HopDelay = 6,
     ToggleKey = "RightControl", -- Phím tắt mặc định: Ctrl phải
-    ToggleImageId = "" -- Dán ID ảnh/Decal Roblox của bạn vào đây (hoặc chỉnh trực tiếp trong tab MISC)
+    ToggleImageId = "" -- Để trống để dùng ảnh gốc nhúng sẵn, hoặc nhập ID ảnh khác ở tab MISC
 }
 
 -- Dữ liệu thống kê (tự lưu qua các lần Hop Server)
@@ -865,7 +913,7 @@ local FloatingCircle = Instance.new("Frame")
 FloatingCircle.Name = "FloatingToggleCircle"
 FloatingCircle.Size = UDim2.new(0, 54, 0, 54)
 FloatingCircle.Position = UDim2.new(0.5, -27, 0, 0)
-FloatingCircle.BackgroundColor3 = Color3.fromRGB(58, 72, 88)
+FloatingCircle.BackgroundColor3 = Color3.fromRGB(28, 32, 38)
 FloatingCircle.ClipsDescendants = true
 FloatingCircle.ZIndex = 21
 FloatingCircle.Parent = FloatingWidget
@@ -876,43 +924,7 @@ CircleStroke.Color = C_GOLD_BRIGHT
 CircleStroke.Thickness = 2.2
 CircleStroke.Parent = FloatingCircle
 
--- Bầu trời hoàng hôn + ánh cam chân trời mô phỏng theo ảnh mẫu
-local SunsetGradient = Instance.new("UIGradient")
-SunsetGradient.Color = ColorSequence.new({
-    ColorSequenceKeypoint.new(0, Color3.fromRGB(62, 78, 96)),
-    ColorSequenceKeypoint.new(0.55, Color3.fromRGB(135, 118, 104)),
-    ColorSequenceKeypoint.new(0.82, Color3.fromRGB(228, 136, 62)),
-    ColorSequenceKeypoint.new(1, Color3.fromRGB(22, 22, 26))
-})
-SunsetGradient.Rotation = 90
-SunsetGradient.Parent = FloatingCircle
-
--- Bóng người (Silhouette) hiển thị mặc định khi chưa nạp ảnh ngoài
-local FallbackGroup = Instance.new("Frame")
-FallbackGroup.Size = UDim2.new(1, 0, 1, 0)
-FallbackGroup.BackgroundTransparency = 1
-FallbackGroup.ZIndex = 22
-FallbackGroup.Parent = FloatingCircle
-
-local SilHead = Instance.new("Frame")
-SilHead.Size = UDim2.new(0, 16, 0, 17)
-SilHead.Position = UDim2.new(0.5, -7, 0, 12)
-SilHead.BackgroundColor3 = Color3.fromRGB(16, 16, 19)
-SilHead.BorderSizePixel = 0
-SilHead.ZIndex = 22
-SilHead.Parent = FallbackGroup
-Instance.new("UICorner", SilHead).CornerRadius = UDim.new(1, 0)
-
-local SilBody = Instance.new("Frame")
-SilBody.Size = UDim2.new(0, 26, 0, 28)
-SilBody.Position = UDim2.new(0.5, -14, 0, 28)
-SilBody.BackgroundColor3 = Color3.fromRGB(16, 16, 19)
-SilBody.BorderSizePixel = 0
-SilBody.ZIndex = 22
-SilBody.Parent = FallbackGroup
-Instance.new("UICorner", SilBody).CornerRadius = UDim.new(0, 10)
-
--- Ảnh Avatar chính thức (tự động đọc file cục bộ hoặc ID ảnh Roblox)
+-- Ảnh Avatar chính thức (giữ nguyên tấm ảnh nhúng sẵn trong script)
 local CircleImage = Instance.new("ImageLabel")
 CircleImage.Name = "CircleAvatar"
 CircleImage.Size = UDim2.new(1, 0, 1, 0)
@@ -953,33 +965,26 @@ local function formatAssetUrl(rawInput)
 end
 
 local function applyCircleImage()
-    local customLoaded = false
-    if isfile and getcustomasset then
-        for _, fileName in ipairs({ "kiet_maximus.png", "kiet_maximus.jpg", "vicious_icon.png" }) do
-            if isfile(fileName) then
-                local ok, asset = pcall(function()
-                    return getcustomasset(fileName)
-                end)
-                if ok and asset then
-                    CircleImage.Image = asset
-                    customLoaded = true
-                    break
-                end
+    -- Ưu tiên ID ảnh tùy chỉnh nếu người dùng tự dán vào ô MISC
+    local url = formatAssetUrl(Config.ToggleImageId)
+    if url ~= "" then
+        CircleImage.Image = url
+        return
+    end
+
+    -- Tự động ghi & nạp tấm ảnh gốc nhúng sẵn trong script
+    if writefile and getcustomasset then
+        local okAsset, asset = pcall(function()
+            if not isfile or not isfile(AVATAR_CACHE_FILE) then
+                writefile(AVATAR_CACHE_FILE, decodeBase64(EMBEDDED_AVATAR_B64))
             end
+            return getcustomasset(AVATAR_CACHE_FILE)
+        end)
+        if okAsset and asset and asset ~= "" then
+            CircleImage.Image = asset
+            return
         end
     end
-
-    if not customLoaded then
-        local url = formatAssetUrl(Config.ToggleImageId)
-        if url ~= "" then
-            CircleImage.Image = url
-            customLoaded = true
-        else
-            CircleImage.Image = ""
-        end
-    end
-
-    FallbackGroup.Visible = not customLoaded
 end
 applyCircleImage()
 
@@ -1913,7 +1918,7 @@ local AvatarIdInput = Instance.new("TextBox")
 AvatarIdInput.Size = UDim2.new(0, 148, 0, 26)
 AvatarIdInput.Position = UDim2.new(1, -148, 0.5, -13)
 AvatarIdInput.BackgroundColor3 = C_BG_CARD
-AvatarIdInput.PlaceholderText = "Dán ID ảnh Roblox..."
+AvatarIdInput.PlaceholderText = "Mặc định: Ảnh nhúng sẵn"
 AvatarIdInput.PlaceholderColor3 = Color3.fromRGB(150, 130, 100)
 AvatarIdInput.Text = Config.ToggleImageId or ""
 AvatarIdInput.TextColor3 = C_GOLD_BRIGHT
