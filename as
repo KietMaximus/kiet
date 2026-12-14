@@ -2373,54 +2373,45 @@ do
 		ImageButton2.BorderSizePixel = 0
 		ImageButton2.Image = ""
 		ImageButton2.AutoButtonColor = false
-		ImageButton2.Position = UDim2.new(0.5, -85, 0, 12)
-		ImageButton2.Size = UDim2.new(0, 170, 0, 34)
+		ImageButton2.Position = UDim2.new(0.5, -44, 0, 12)
+		ImageButton2.Size = UDim2.new(0, 88, 0, 34)
 		ImageButton2.Parent = ScreenGui
 		ImageButton2.Visible = false
 		local UICorner5 = Instance.new("UICorner")
 		UICorner5.Name = "UICorner"
 		UICorner5.CornerRadius = UDim.new(0, 7)
 		UICorner5.Parent = ImageButton2
-		-- HINH TREN NUT: dan ID anh/decal Roblox vao giua hai dau ngoac kep,
-		-- hoac de trong va dat file anh tai thu muc workspace: atlas/icon.png
-		local iconId = ""
-		local iconImage = ""
-
-		if iconId ~= "" then
-			iconImage = "rbxthumb://type=Asset&id=" .. iconId .. "&w=150&h=150"
-		elseif getcustomasset and isfile and isfile("atlas/icon.png") then
-			local ok, asset = pcall(getcustomasset, "atlas/icon.png")
-			if ok then
-				iconImage = asset
-			end
-		end
-
-		local hasIcon = iconImage ~= ""
-		local nameLabel = Instance.new("TextLabel")
-		nameLabel.Name = "Title"
-		nameLabel.BackgroundTransparency = 1
-		nameLabel.Text = "Kiet Maximus"
-		nameLabel.Font = Enum.Font.GothamBlack
-		nameLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-		nameLabel.TextSize = 16
-		nameLabel.Position = UDim2.new(0, hasIcon and 36 or 4, 0, 0)
-		nameLabel.Size = UDim2.new(1, hasIcon and -40 or -8, 1, 0)
-		nameLabel.Parent = ImageButton2
-
-		if hasIcon then
-			local icon = Instance.new("ImageLabel")
-			icon.Name = "Icon"
-			icon.AnchorPoint = Vector2.new(0, 0.5)
-			icon.Position = UDim2.new(0, 4, 0.5, 0)
-			icon.Size = UDim2.new(0, 28, 0, 28)
-			icon.BackgroundColor3 = Color3.fromRGB(142, 29, 63)
-			icon.BorderSizePixel = 0
-			icon.Image = iconImage
-			icon.Parent = ImageButton2
-			local iconCorner = Instance.new("UICorner")
-			iconCorner.CornerRadius = UDim.new(0, 6)
-			iconCorner.Parent = icon
-		end
+		local vietLabel = Instance.new("TextLabel")
+		vietLabel.Name = "Viet"
+		vietLabel.BackgroundTransparency = 1
+		vietLabel.Text = "Viet"
+		vietLabel.Font = Enum.Font.GothamBlack
+		vietLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+		vietLabel.TextSize = 18
+		vietLabel.TextXAlignment = Enum.TextXAlignment.Center
+		vietLabel.Position = UDim2.new(0, 5, 0, 0)
+		vietLabel.Size = UDim2.new(0, 46, 1, 0)
+		vietLabel.Parent = ImageButton2
+		local box69 = Instance.new("Frame")
+		box69.Name = "Box69"
+		box69.AnchorPoint = Vector2.new(1, 0.5)
+		box69.Position = UDim2.new(1, -4, 0.5, 0)
+		box69.Size = UDim2.new(0, 32, 0, 26)
+		box69.BackgroundColor3 = Color3.fromRGB(142, 29, 63)
+		box69.BorderSizePixel = 0
+		box69.Parent = ImageButton2
+		local box69Corner = Instance.new("UICorner")
+		box69Corner.CornerRadius = UDim.new(0, 6)
+		box69Corner.Parent = box69
+		local ImageLabel4 = Instance.new("TextLabel")
+		ImageLabel4.Name = "Image"
+		ImageLabel4.BackgroundTransparency = 1
+		ImageLabel4.Text = "69"
+		ImageLabel4.Font = Enum.Font.GothamBlack
+		ImageLabel4.TextColor3 = Color3.fromRGB(255, 255, 255)
+		ImageLabel4.TextSize = 18
+		ImageLabel4.Size = UDim2.new(1, 0, 1, 0)
+		ImageLabel4.Parent = box69
 
 		ImageButton2.InputBegan:Connect(function(n)
 			if n.UserInputType == Enum.UserInputType.MouseButton1 or n.UserInputType == Enum.UserInputType.Touch then
