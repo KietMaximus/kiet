@@ -546,11 +546,7 @@ local cfg = {
 		mobrounds = false,
 		huntmax = 150,
 		goofieldenabled = true,
-		goofields = {
-			Red = { Red = false, Blue = false, White = false },
-			Blue = { Red = false, Blue = false, White = false },
-			White = { Red = false, Blue = false, White = false },
-		},
+		goofields = { Red = false, Blue = false, White = false },
 		cogupgrades = true,
 		upgradesenabled = false,
 		upgrades = false,
@@ -61605,21 +61601,30 @@ do
 			end
 
 			local hive = cfg.rbc.preset
+			local chosen = type(cfg.rbc.goofields) == "table" and cfg.rbc.goofields[hive]
+
+			-- hive này chưa chọn goo field thì chạy như cũ
+			if type(chosen) ~= "string" then
+				return
+			end
+
+			local color = gooTask.Pollen or hive
 			local field = nil
-			local color = gooTask.Pollen
 
 			if gooTask.Field and availableFields[gooTask.Field] then
 				-- quest goo ghi rõ field thì phải farm đúng field đó
 				field = gooTask.Field
-				color = color or (findMatch(rbc.red, field) and "Red") or (findMatch(rbc.blue, field) and "Blue") or (findMatch(rbc.white, field) and "White") or hive
-			else
-				-- quest goo không có màu thì dùng màu goo của hive đang chạy
-				color = color or hive
-				local fields = cfg.rbc.goofields
-				local chosen = type(fields) == "table" and type(fields[hive]) == "table" and fields[hive][color]
-
-				if chosen and availableFields[chosen] then
+				color = gooTask.Pollen or (findMatch(rbc.red, field) and "Red") or (findMatch(rbc.blue, field) and "Blue") or (findMatch(rbc.white, field) and "White") or hive
+			elseif color == hive then
+				if availableFields[chosen] then
 					field = chosen
+				end
+			else
+				-- quest goo màu khác hive (vd white goo ở blue hive): dùng Best Field của màu đó
+				local best = cfg.rbc["best" .. string.lower(color) .. "field"]
+
+				if type(best) == "string" and availableFields[best] then
+					field = best
 				end
 			end
 
@@ -67713,7 +67718,7 @@ more accurate dodging]],
 				rbcQuestFolder.AddDropdown("Goo Method", { "Passive", "Gumdrops" }, nil, nil, "rbc", "goomethod")
 
 				rbcGooFolder.AddSwitch("Custom Goo Fields", nil, "rbc", "goofieldenabled", {
-					Tooltip = "Khi dính quest goo sẽ farm field đã chọn bên dưới\n(theo màu hive đang chạy + màu goo của quest).\nField nào chưa chọn thì dùng cách cũ.",
+					Tooltip = "Khi dính quest goo sẽ farm field đã chọn cho hive đang chạy\n(Red/Blue/White Hive). Hive nào chưa chọn thì dùng cách cũ.",
 				})
 
 				if type(cfg.rbc.goofields) ~= "table" then
@@ -67721,14 +67726,14 @@ more accurate dodging]],
 				end
 
 				for _, hiveName in ipairs({ "Red", "Blue", "White" }) do
-					if type(cfg.rbc.goofields[hiveName]) ~= "table" then
-						cfg.rbc.goofields[hiveName] = {}
+					-- bỏ giá trị cũ không hợp lệ (config bản trước lưu dạng bảng)
+					if type(cfg.rbc.goofields[hiveName]) ~= "string" then
+						cfg.rbc.goofields[hiveName] = false
 					end
 
-					for _, gooName in ipairs({ "Red", "Blue", "White" }) do
-						rbcGooFolder.AddDropdown(hiveName .. " Hive - " .. gooName .. " Goo", state[string.lower(gooName) .. "fields"], true, nil, cfg.rbc.goofields[hiveName], gooName, { Field = true, Width = 250 })
-					end
+					rbcGooFolder.AddDropdown(hiveName .. " Hive Goo Field", state[string.lower(hiveName) .. "fields"], true, nil, cfg.rbc.goofields, hiveName, { Field = true, Width = 250 })
 				end
+
 				rbcQuestFolder.AddSwitch("Auto Homepage", nil, "rbc", "homepage")
 				rbcQuestFolder.AddSlider("Minimum Level", nil, 1, 10, "rbc", "homepagemin", { Left = true })
 				rbcQuestFolder.AddSwitch("Choose Highest Cog Quest", nil, "rbc", "highestcog")
