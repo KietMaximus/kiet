@@ -1,25 +1,7 @@
 -- ====================================================
 -- KHỞI TẠO AN TOÀN + CHỐNG CHẠY ĐÈ + TẢI PANDA AUTH CÓ RETRY
 -- ====================================================
-if not game:IsLoaded() then
-    pcall(function() game.Loaded:Wait() end)
-    repeat task.wait(0.1) until game:IsLoaded()
-end
-
-local BootPlayers = game:GetService("Players")
-local function waitLocalPlayerSafe(timeout)
-    local startT = tick()
-    local lp = BootPlayers.LocalPlayer
-    while not lp do
-        if timeout and (tick() - startT) >= timeout then break end
-        task.wait(0.1)
-        lp = BootPlayers.LocalPlayer
-    end
-    return lp
-end
-waitLocalPlayerSafe(15)
-
--- Chống executor chạy trùng 2 luồng cùng lúc khi mới join
+-- Chống executor chạy trùng 2 luồng cùng lúc (kiểm tra TRƯỚC để không tải thừa)
 local env = (getgenv and getgenv()) or _G
 if env._VICHOPE_BOOTING and (tick() - (env._VICHOPE_BOOT_TICK or 0)) < 15 then
     return
@@ -50,12 +32,54 @@ local function fetchHttpSafe(url)
     return false, tostring(body)
 end
 
+-- TẢI SONG SONG: bắt đầu tải thư viện xác thực ngay, trong lúc game còn đang load
+local PANDA_LIB_URL = "https://secure.pandauth.com/pv4/lib"
+local libPrefetch = { done = false, ok = false, src = nil }
+task.spawn(function()
+    local okF, body = fetchHttpSafe(PANDA_LIB_URL)
+    libPrefetch.ok, libPrefetch.src, libPrefetch.done = okF, body, true
+end)
+
+if not game:IsLoaded() then
+    pcall(function() game.Loaded:Wait() end)
+    while not game:IsLoaded() do task.wait(0.1) end
+end
+
+local BootPlayers = game:GetService("Players")
+local function waitLocalPlayerSafe(timeout)
+    local lp = BootPlayers.LocalPlayer
+    if lp then return lp end
+    local startT = tick()
+    while not lp do
+        if timeout and (tick() - startT) >= timeout then break end
+        task.wait()
+        lp = BootPlayers.LocalPlayer
+    end
+    return lp
+end
+waitLocalPlayerSafe(15)
+
 local function loadPandaAuthWithRetry(maxAttempts)
-    local libUrl = "https://secure.pandauth.com/pv4/lib"
+    maxAttempts = maxAttempts or 5
     local lastErr = "Unknown error"
 
-    for attempt = 1, (maxAttempts or 5) do
-        local okFetch, src = fetchHttpSafe(libUrl)
+    for attempt = 1, maxAttempts do
+        local okFetch, src
+        if attempt == 1 then
+            -- Dùng kết quả tải sẵn; chỉ chờ nếu nó chưa xong
+            local waitStart = tick()
+            while not libPrefetch.done and (tick() - waitStart) < 20 do
+                task.wait()
+            end
+            if libPrefetch.done then
+                okFetch, src = libPrefetch.ok, libPrefetch.src
+            else
+                okFetch, src = fetchHttpSafe(PANDA_LIB_URL)
+            end
+        else
+            okFetch, src = fetchHttpSafe(PANDA_LIB_URL)
+        end
+
         if okFetch then
             local fn, compileErr = loadstring(src)
             if type(fn) == "function" then
@@ -79,8 +103,8 @@ local function loadPandaAuthWithRetry(maxAttempts)
             lastErr = "http: " .. tostring(src)
         end
 
-        warn(string.format("[Panda] Tải thư viện thất bại (lần %d/%d): %s", attempt, maxAttempts or 5, lastErr))
-        task.wait(math.min(1.5 * attempt, 5))
+        warn(string.format("[Panda] Tải thư viện thất bại (lần %d/%d): %s", attempt, maxAttempts, lastErr))
+        task.wait(math.min(0.75 * attempt, 3))
     end
 
     return nil, lastErr
@@ -297,6 +321,62 @@ end
 -- ====================================================
 -- HIỆU ỨNG LIQUID GLASS CLEAR HELPER
 -- ====================================================
+local GlassSeqCache = { rimColor = {}, rimTrans = {}, sheenTrans = {}, sheenColor = nil }
+
+local function getRimColorSeq(strokeColor)
+    local k = tostring(strokeColor)
+    local seq = GlassSeqCache.rimColor[k]
+    if not seq then
+        seq = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+            ColorSequenceKeypoint.new(0.5, strokeColor),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(200, 238, 255))
+        })
+        GlassSeqCache.rimColor[k] = seq
+    end
+    return seq
+end
+
+local function getRimTransSeq(a, b, c, d)
+    local k = a .. "|" .. b .. "|" .. c .. "|" .. d
+    local seq = GlassSeqCache.rimTrans[k]
+    if not seq then
+        seq = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, a),
+            NumberSequenceKeypoint.new(0.45, b),
+            NumberSequenceKeypoint.new(0.75, c),
+            NumberSequenceKeypoint.new(1, d)
+        })
+        GlassSeqCache.rimTrans[k] = seq
+    end
+    return seq
+end
+
+local function getSheenColorSeq()
+    if not GlassSeqCache.sheenColor then
+        GlassSeqCache.sheenColor = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+            ColorSequenceKeypoint.new(0.35, Color3.fromRGB(215, 240, 255)),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(175, 210, 240))
+        })
+    end
+    return GlassSeqCache.sheenColor
+end
+
+local function getSheenTransSeq(a, b, c)
+    local k = a .. "|" .. b .. "|" .. c
+    local seq = GlassSeqCache.sheenTrans[k]
+    if not seq then
+        seq = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, a),
+            NumberSequenceKeypoint.new(0.45, b),
+            NumberSequenceKeypoint.new(1, c)
+        })
+        GlassSeqCache.sheenTrans[k] = seq
+    end
+    return seq
+end
+
 local function applyLiquidGlass(obj, opts)
     opts = opts or {}
     local baseColor = opts.color or Color3.fromRGB(20, 30, 44)
@@ -322,17 +402,13 @@ local function applyLiquidGlass(obj, opts)
     if oldStrokeGrad then oldStrokeGrad:Destroy() end
     local strokeGrad = Instance.new("UIGradient")
     strokeGrad.Name = "GlassRimGrad"
-    strokeGrad.Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
-        ColorSequenceKeypoint.new(0.5, strokeColor),
-        ColorSequenceKeypoint.new(1, Color3.fromRGB(200, 238, 255))
-    })
-    strokeGrad.Transparency = NumberSequence.new({
-        NumberSequenceKeypoint.new(0, opts.strokeTopTrans or 0.08),
-        NumberSequenceKeypoint.new(0.45, opts.strokeMidTrans or 0.52),
-        NumberSequenceKeypoint.new(0.75, opts.strokeMidTrans or 0.48),
-        NumberSequenceKeypoint.new(1, opts.strokeBotTrans or 0.18)
-    })
+    strokeGrad.Color = getRimColorSeq(strokeColor)
+    strokeGrad.Transparency = getRimTransSeq(
+        opts.strokeTopTrans or 0.08,
+        opts.strokeMidTrans or 0.52,
+        opts.strokeMidTrans or 0.48,
+        opts.strokeBotTrans or 0.18
+    )
     strokeGrad.Rotation = 35
     strokeGrad.Parent = stroke
 
@@ -341,16 +417,12 @@ local function applyLiquidGlass(obj, opts)
         if oldBgGrad then oldBgGrad:Destroy() end
         local bgGrad = Instance.new("UIGradient")
         bgGrad.Name = "GlassSheenGrad"
-        bgGrad.Color = ColorSequence.new({
-            ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
-            ColorSequenceKeypoint.new(0.35, Color3.fromRGB(215, 240, 255)),
-            ColorSequenceKeypoint.new(1, Color3.fromRGB(175, 210, 240))
-        })
-        bgGrad.Transparency = NumberSequence.new({
-            NumberSequenceKeypoint.new(0, opts.sheenTopTrans or 0.10),
-            NumberSequenceKeypoint.new(0.45, opts.sheenMidTrans or 0.38),
-            NumberSequenceKeypoint.new(1, opts.sheenBotTrans or 0.22)
-        })
+        bgGrad.Color = getSheenColorSeq()
+        bgGrad.Transparency = getSheenTransSeq(
+            opts.sheenTopTrans or 0.10,
+            opts.sheenMidTrans or 0.38,
+            opts.sheenBotTrans or 0.22
+        )
         bgGrad.Rotation = 128
         bgGrad.Parent = obj
     end
