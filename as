@@ -541,11 +541,16 @@ local cfg = {
 		trackmobs = false,
 		precise = false,
 		precisemin = 5,
-		keepprecision = true,
 		smartdodge = true,
 		mobpriority = true,
 		mobrounds = false,
 		huntmax = 150,
+		goofieldenabled = true,
+		goofields = {
+			Red = { Red = false, Blue = false, White = false },
+			Blue = { Red = false, Blue = false, White = false },
+			White = { Red = false, Blue = false, White = false },
+		},
 		cogupgrades = true,
 		upgradesenabled = false,
 		upgrades = false,
@@ -61197,7 +61202,6 @@ do
 		-- ===== KietMaximus: Smart Dodge + Mob Priority Rounds + Keep Precision =====
 		history = setmetatable({}, { __mode = "k" }),
 		lastdodge = 0,
-		lastprec = 0,
 		huntspent = 0,
 		Active = function()
 			return rbc.challenge.Visible and rbc.challenge.Position.X.Scale < 0.9
@@ -61265,20 +61269,6 @@ do
 					convertHoney()
 				end
 			end
-
-			rbc.lastprec = os.clock()
-		end,
-		GuardPrecision = function(minScale)
-			if not cfg.rbc.precise or cfg.rbc.keepprecision == false then
-				return
-			end
-
-			if os.clock() - rbc.lastprec < 1.5 then
-				return
-			end
-
-			rbc.lastprec = os.clock()
-			rbc.KeepPrecision(minScale)
 		end,
 		BuildAvoid = function(fieldName, opts)
 			opts = opts or {}
@@ -61541,9 +61531,7 @@ do
 					error("return", 0)
 				end
 
-				-- vẫn giữ stack precision: nếu sắp hết thì đi farm precision trước rồi quay lại đánh quái
-				rbc.GuardPrecision(0.35)
-				last = os.clock()
+				-- stack precision: không về Rose Field, farmStep bên dưới tự nhặt precise mark ngay tại field đang đánh quái
 
 				list = rbc.MobList()
 
@@ -61596,6 +61584,51 @@ do
 			rbc.huntspent += spent
 
 			return true
+		end,
+		GooPick = function(gooTasks, questField, questColor)
+			if cfg.rbc.goofieldenabled == false then
+				return
+			end
+
+			local gooTask = nil
+
+			for _, task in ipairs(gooTasks) do
+				if not string.find(task.Text.Text, "Complete") then
+					gooTask = task
+					break
+				end
+			end
+
+			-- không có quest goo, hoặc quest pollen đang bắt buộc 1 field cụ thể thì làm quest đó trước
+			if not gooTask or questField then
+				return
+			end
+
+			local hive = cfg.rbc.preset
+			local field = nil
+			local color = gooTask.Pollen
+
+			if gooTask.Field and availableFields[gooTask.Field] then
+				-- quest goo ghi rõ field thì phải farm đúng field đó
+				field = gooTask.Field
+				color = color or (findMatch(rbc.red, field) and "Red") or (findMatch(rbc.blue, field) and "Blue") or (findMatch(rbc.white, field) and "White") or hive
+			else
+				-- quest goo không có màu thì dùng màu goo của hive đang chạy
+				color = color or hive
+				local fields = cfg.rbc.goofields
+				local chosen = type(fields) == "table" and type(fields[hive]) == "table" and fields[hive][color]
+
+				if chosen and availableFields[chosen] then
+					field = chosen
+				end
+			end
+
+			-- quest pollen khác màu goo thì để quest pollen làm trước
+			if not field or (questColor and questColor ~= color) then
+				return
+			end
+
+			return field, color
 		end,
 		Priority = function(v131, targetPollen)
 			if not v131.Pollen and not v131.Field then
@@ -62312,7 +62345,6 @@ do
 						end
 
 						if rbc.IsMobRound(currentRound) then
-							rbc.GuardPrecision(0.5)
 							rbc.HuntMobs(currentRound)
 						end
 
@@ -62350,6 +62382,9 @@ do
 										break
 									end
 								end
+
+								local pollenQuestField = v140 and v140.Field
+								local pollenQuestColor = v140 and v140.Pollen
 
 								if not v140 and cfg.rbc.preset == "Red" or not (not v140 or v140.Pollen ~= "Red") then
 									local homepageMatched = nil
@@ -62422,6 +62457,25 @@ do
 
 										v140 = { Field = cfg.rbc.bestwhitefield, Pollen = "White" }
 									end
+								end
+
+								local gooField, gooColor = rbc.GooPick(gooTasks, pollenQuestField, pollenQuestColor)
+
+								if gooField then
+									if gooField == "Stump Field" and not mobCooldown(monsterSpawners.StumpSnail) then
+										gooField = "Pine Tree Forest"
+									elseif gooField == "Coconut Field" and not mobCooldown(monsterSpawners.CoconutCrab) then
+										gooField = "Spider Field"
+									end
+
+									if rbc.lastgoo ~= gooField then
+										rbc.lastgoo = gooField
+										logger.log("RBC: Quest goo", gooColor, "->", gooField)
+									end
+
+									v140 = { Field = gooField, Pollen = gooColor }
+								else
+									rbc.lastgoo = nil
 								end
 
 								if not (not cfg.rbc.mask and not cfg.rbc.tool) then
@@ -67264,6 +67318,7 @@ which bees and get all 3 targets if
 				local rbcRoundBeeFolder = controls.rbc.AddFolder("Round Bee Priority")
 				local rbcRejoinFolder = controls.rbc.AddFolder("Auto Rejoin")
 				local rbcQuestFolder = controls.rbc.AddFolder("Quest Settings", true)
+				local rbcGooFolder = controls.rbc.AddFolder("Goo Fields", true)
 				local rbcUpgradeFolder = controls.rbc.AddFolder("Upgrade Settings", true)
 				local rbcEquipmentFolder = controls.rbc.AddFolder("Equipment Settings", true)
 				local rbcAmuletFolder = controls.rbc.AddFolder("Amulet Settings", true)
@@ -67300,7 +67355,7 @@ which bees and get all 3 targets if
 					Tooltip = "Dự đoán hướng đi của mob, né sớm và tự chạy ra\nkhi mob lại gần. Tắt để dùng cách né cũ.",
 				})
 				rbcFolder.AddSwitch("Prioritize Mobs On Rounds", nil, "rbc", "mobpriority", {
-					Tooltip = "Ở các round được chọn (mặc định 5/10/15/20) ưu tiên\nvào field đánh quái trước khi làm quest pollen.",
+					Tooltip = "Ở các round được chọn (mặc định 5/10/15/20) ưu tiên\nvào field đánh quái trước khi làm quest pollen.\nStack precision nhặt ngay tại field đang đánh quái\n(cần bật Farm Precise Mark ở tab Autofarm).",
 				})
 
 				if type(cfg.rbc.mobrounds) ~= "table" then
@@ -67309,9 +67364,6 @@ which bees and get all 3 targets if
 
 				rbcFolder.AddDropdown("Mob Priority Rounds", { "5", "10", "15", "20" }, nil, nil, "rbc", "mobrounds", { Multiple = true })
 				rbcFolder.AddSlider("Max Mob Hunt Time (s)", nil, 30, 280, "rbc", "huntmax", { Left = true })
-				rbcFolder.AddSwitch("Keep Precision On Mob Rounds", nil, "rbc", "keepprecision", {
-					Tooltip = "Đang đánh quái vẫn tự quay lại Rose Field nếu stack\nprecision x10 sắp hết (cần bật Maintain 10x Precision).",
-				})
 
 				rbcFolder.AddSwitch("Track Mobs", function(n)
 					if n then
@@ -67659,6 +67711,24 @@ more accurate dodging]],
 				rbcQuestFolder.AddDropdown("Best Red Field", state.redfields, true, nil, "rbc", "bestredfield", { Field = true, Width = 250 })
 				rbcQuestFolder.AddDropdown("Best White Field", state.whitefields, true, nil, "rbc", "bestwhitefield", { Field = true, Width = 250 })
 				rbcQuestFolder.AddDropdown("Goo Method", { "Passive", "Gumdrops" }, nil, nil, "rbc", "goomethod")
+
+				rbcGooFolder.AddSwitch("Custom Goo Fields", nil, "rbc", "goofieldenabled", {
+					Tooltip = "Khi dính quest goo sẽ farm field đã chọn bên dưới\n(theo màu hive đang chạy + màu goo của quest).\nField nào chưa chọn thì dùng cách cũ.",
+				})
+
+				if type(cfg.rbc.goofields) ~= "table" then
+					cfg.rbc.goofields = {}
+				end
+
+				for _, hiveName in ipairs({ "Red", "Blue", "White" }) do
+					if type(cfg.rbc.goofields[hiveName]) ~= "table" then
+						cfg.rbc.goofields[hiveName] = {}
+					end
+
+					for _, gooName in ipairs({ "Red", "Blue", "White" }) do
+						rbcGooFolder.AddDropdown(hiveName .. " Hive - " .. gooName .. " Goo", state[string.lower(gooName) .. "fields"], true, nil, cfg.rbc.goofields[hiveName], gooName, { Field = true, Width = 250 })
+					end
+				end
 				rbcQuestFolder.AddSwitch("Auto Homepage", nil, "rbc", "homepage")
 				rbcQuestFolder.AddSlider("Minimum Level", nil, 1, 10, "rbc", "homepagemin", { Left = true })
 				rbcQuestFolder.AddSwitch("Choose Highest Cog Quest", nil, "rbc", "highestcog")
@@ -69585,4 +69655,3 @@ buffs = nil
 handleAmuletPopup = nil
 nextMoveTime = nil
 collectObject = nil
-
