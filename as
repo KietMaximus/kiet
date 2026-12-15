@@ -526,6 +526,7 @@ local cfg = {
 		highlvlpriority = false,
 		priorityfields = false,
 		rarity = "Common",
+		raritypriority = true,
 		maintain = false,
 		mintime = 30,
 		min = 1,
@@ -540,6 +541,11 @@ local cfg = {
 		trackmobs = false,
 		precise = false,
 		precisemin = 5,
+		keepprecision = true,
+		smartdodge = true,
+		mobpriority = true,
+		mobrounds = false,
+		huntmax = 150,
 		cogupgrades = true,
 		upgradesenabled = false,
 		upgrades = false,
@@ -56782,10 +56788,16 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 	end
 end
 
-local function findPuffshroom(v118, v119, v120)
-	if not v118 and not (not cfg.puffshrooms.maintain or not buffs.PuffBlessing or buffs.PuffBlessing.Text.Text ~= "x100" or not (buffs.PuffBlessing.Percent.Size.Y.Scale > 0.3)) then
+local function findPuffshroom(priorityField, currentPuff, currentRarity)
+	if not priorityField and not (not cfg.puffshrooms.maintain or not buffs.PuffBlessing or buffs.PuffBlessing.Text.Text ~= "x100" or not (buffs.PuffBlessing.Percent.Size.Y.Scale > 0.3)) then
 		return
 	end
+
+	-- Rarity Priority: độ hiếm càng cao càng được ưu tiên (Mythic > Legendary > Epic > Rare > Common)
+	local rarityRank = { Common = 1, Rare = 2, Epic = 3, Legendary = 4, Mythic = 5 }
+	local minRank = rarityRank[cfg.puffshrooms.rarity] or 1
+	local currentRank = currentRarity and (rarityRank[currentRarity] or 1) or nil
+	local rarityFirst = cfg.puffshrooms.raritypriority ~= false
 	local bestPuffshroom = nil
 
 	for k in pairs(tracked.puffshrooms) do
@@ -56842,6 +56854,7 @@ local function findPuffshroom(v118, v119, v120)
 		local text = PuffballTop.Attachment.Gui.NameRow.TextLabel.Text
 		local puffRarity = string.match(text, "(%a*)%s+Puffshroom") or "Common"
 		local puffLevel = tonumber(string.match(text, "Lvl (%d+)")) or 1
+		local puffRank = rarityRank[puffRarity] or 1
 
 		if puffLevel <= cfg.puffshrooms.max and cfg.puffshrooms.min <= puffLevel and k:FindFirstChild("Puffball Stem") then
 			local field = getFieldAt(k["Puffball Stem"].Position)
@@ -56849,33 +56862,36 @@ local function findPuffshroom(v118, v119, v120)
 				continue
 			end
 
-			if not (not v120 and (cfg.puffshrooms.rarity == "Common" or not ((cfg.puffshrooms.rarity ~= "Rare" or puffRarity == "Common") and (cfg.puffshrooms.rarity ~= "Epic" or puffRarity == "Common" or puffRarity == "Rare")))) then
-				if not v120 or not (v119 ~= k and not ((v120 ~= "Common" or puffRarity == "Common") and (v120 ~= "Rare" or puffRarity == "Common" or puffRarity == "Rare") and (v120 ~= "Epic" or puffRarity == "Common" or puffRarity == "Rare" or puffRarity == "Epic") and (v120 ~= "Legendary" or puffRarity == "Common" or puffRarity == "Rare" or puffRarity == "Epic" or puffRarity == "Legendary"))) then
-					continue
+			if currentRank then
+				-- đang farm 1 puffshroom: chỉ đổi nếu có cái khác hiếm hơn
+				if rarityFirst and currentPuff ~= k and puffRank > currentRank then
+					return true
 				end
-				return true
+				continue
+			end
+
+			if puffRank < minRank then
+				continue
 			end
 
 			local distance = distanceTo(PuffballTop.Position)
+			local isPriorityField = (priorityField == field.Name or (cfg.puffshrooms.priorityfields and cfg.puffshrooms.priorityfields[field.Name])) and true or false
+			local better = false
 
 			if not bestPuffshroom then
-				bestPuffshroom = { d = distance, rarity = puffRarity, lvl = puffLevel, v = k }
-			elseif not (puffRarity ~= "Rare" or bestPuffshroom.rarity ~= "Common") then
-				bestPuffshroom = { d = distance, rarity = puffRarity, lvl = puffLevel, v = k }
-			elseif not (puffRarity ~= "Epic" or not (bestPuffshroom.rarity == "Common" or bestPuffshroom.rarity == "Rare")) then
-				bestPuffshroom = { d = distance, rarity = puffRarity, lvl = puffLevel, v = k }
-			elseif not (puffRarity ~= "Legendary" or not (bestPuffshroom.rarity == "Common" or bestPuffshroom.rarity == "Rare" or bestPuffshroom.rarity == "Epic")) then
-				bestPuffshroom = { d = distance, rarity = puffRarity, lvl = puffLevel, v = k }
-			elseif puffRarity ~= "Mythic" or not (bestPuffshroom.rarity == "Common" or bestPuffshroom.rarity == "Rare" or bestPuffshroom.rarity == "Epic" or bestPuffshroom.rarity == "Legendary") then
-				if puffRarity == bestPuffshroom.rarity then
-					local priorityfields = v118 == field.Name or cfg.puffshrooms.priorityfields and cfg.puffshrooms.priorityfields[field.Name]
-
-					if not ((not priorityfields or not (not bestPuffshroom.priofield or not cfg.puffshrooms.highlvlpriority and distance < bestPuffshroom.d or not (not cfg.puffshrooms.highlvlpriority or not (bestPuffshroom.lvl < puffLevel) and (puffLevel ~= bestPuffshroom.lvl or not (distance < bestPuffshroom.d))))) and not (not priorityfields and not bestPuffshroom.priofield and (not cfg.puffshrooms.highlvlpriority and distance < bestPuffshroom.d or not (not cfg.puffshrooms.highlvlpriority or not (bestPuffshroom.lvl < puffLevel) and (puffLevel ~= bestPuffshroom.lvl or not (distance < bestPuffshroom.d)))))) then
-						bestPuffshroom = { d = distance, rarity = puffRarity, lvl = puffLevel, v = k, priofield = priorityfields }
-					end
-				end
+				better = true
+			elseif rarityFirst and puffRank ~= bestPuffshroom.rank then
+				better = puffRank > bestPuffshroom.rank
+			elseif isPriorityField ~= bestPuffshroom.priofield then
+				better = isPriorityField
+			elseif cfg.puffshrooms.highlvlpriority and puffLevel ~= bestPuffshroom.lvl then
+				better = puffLevel > bestPuffshroom.lvl
 			else
-				bestPuffshroom = { d = distance, rarity = puffRarity, lvl = puffLevel, v = k }
+				better = distance < bestPuffshroom.d
+			end
+
+			if better then
+				bestPuffshroom = { d = distance, rarity = puffRarity, rank = puffRank, lvl = puffLevel, v = k, priofield = isPriorityField }
 			end
 		end
 	end
@@ -61039,7 +61055,9 @@ do
 									input:handleShiftLock(true)
 								end
 
-								if not cfg.rbc.trackmobs then
+								if cfg.rbc.smartdodge ~= false then
+									farmOptions = rbc.BuildAvoid(cogField.Name, { predict = true, hunt = true })
+								elseif not cfg.rbc.trackmobs then
 									for k in pairs(tracked.cogs) do
 										local Body = k:FindFirstChild("Body")
 
@@ -61089,6 +61107,10 @@ do
 
 								for k in pairs(tracked.cogsaws) do
 									rbc.Avoid(farmOptions, k.Start, k.End, 10)
+								end
+
+								if cfg.rbc.smartdodge ~= false and rbc.Dodge(farmOptions) then
+									continue
 								end
 
 								farmStep({
@@ -61171,6 +61193,409 @@ do
 			for i = 1, math.floor(magnitude / spacing) - 1 do
 				avoidTable[startPosition + unit * (i * spacing)] = 15
 			end
+		end,
+		-- ===== KietMaximus: Smart Dodge + Mob Priority Rounds + Keep Precision =====
+		history = setmetatable({}, { __mode = "k" }),
+		lastdodge = 0,
+		lastprec = 0,
+		huntspent = 0,
+		Active = function()
+			return rbc.challenge.Visible and rbc.challenge.Position.X.Scale < 0.9
+		end,
+		IsMobRound = function(round)
+			if cfg.rbc.mobpriority == false or not round then
+				return false
+			end
+
+			local rounds = cfg.rbc.mobrounds
+
+			if type(rounds) ~= "table" then
+				return round == 5 or round == 10 or round == 15 or round == 20
+			end
+
+			return rounds[tostring(round)] and true or false
+		end,
+		PrecisionGood = function(minScale)
+			local precision = buffs.Precision
+
+			return precision ~= nil and precision.Text.Text == "x10" and precision.Percent.Size.Y.Scale >= (minScale or 0.5)
+		end,
+		KeepPrecision = function(minScale)
+			if not cfg.rbc.precise then
+				return
+			end
+
+			local activeChallenge = gameApi:Cache({ "RoboChallenges", "ActiveChallenge" })
+
+			if not (cfg.rbc.precisemin == 1 or (activeChallenge and cfg.rbc.precisemin <= activeChallenge.Round)) then
+				return
+			end
+
+			if rbc.PrecisionGood(minScale or 0.5) then
+				return
+			end
+
+			logger.log("Maintaining 10x Precision")
+			setField("Rose Field")
+			local now = os.clock()
+
+			while os.clock() - now < 90 and not rbc.PrecisionGood(0.5) do
+				if not RunService.Heartbeat:Wait() then
+					break
+				end
+
+				if not cfg.convert.convertHoney and not cfg.convert.convertHiveBalloon or not shouldConvert(true) then
+					reportStatus(1, "Rose Field")
+					goToField()
+
+					if cfg.combat.avoidmobs then
+						getAggroMobs()
+					end
+
+					if not (not cfg.autofarm.autosprinkler or farmState.field == currentField.Name) then
+						farmState:Handle()
+					end
+
+					if cfg.face.shiftlock then
+						input:handleShiftLock(true)
+					end
+
+					farmStep({ nowait = true })
+				elseif shouldConvert() then
+					convertHoney()
+				end
+			end
+
+			rbc.lastprec = os.clock()
+		end,
+		GuardPrecision = function(minScale)
+			if not cfg.rbc.precise or cfg.rbc.keepprecision == false then
+				return
+			end
+
+			if os.clock() - rbc.lastprec < 1.5 then
+				return
+			end
+
+			rbc.lastprec = os.clock()
+			rbc.KeepPrecision(minScale)
+		end,
+		BuildAvoid = function(fieldName, opts)
+			opts = opts or {}
+			local avoidMap = {}
+			local anchor = nil
+			local now = os.clock()
+			local turretRadius = opts.hunt and 20 or 15
+			local entityRadius = opts.hunt and 15 or 20
+			local mobRadius = opts.fight and 15 or 20
+
+			local function add(pos, radius)
+				avoidMap[pos] = radius
+				anchor = anchor or pos
+			end
+
+			local function sameField(pos)
+				local field = getFieldAt(pos)
+
+				return field ~= nil and field.Name == fieldName
+			end
+
+			-- ước lượng hướng đi của mob từ lịch sử vị trí, thêm điểm tránh ở phía trước mob
+			local function lead(model, pos, radius)
+				local h = rbc.history[model]
+
+				if not h then
+					rbc.history[model] = { pos = pos, t = now }
+					return
+				end
+
+				local dt = now - h.t
+
+				if dt >= 0.06 then
+					if dt < 1.5 then
+						local v = (pos - h.pos) / dt
+						h.v = h.v and h.v:Lerp(v, 0.6) or v
+					else
+						h.v = nil
+					end
+
+					h.pos = pos
+					h.t = now
+				end
+
+				local v = h.v
+
+				if not v then
+					return
+				end
+
+				v = Vector3.new(v.X, 0, v.Z)
+
+				if v.Magnitude > 3 then
+					local dir = v.Unit
+					local dist = math.clamp(v.Magnitude * 0.9, 6, 24)
+					local steps = math.max(1, math.floor(dist / 8))
+
+					for i = 1, steps do
+						avoidMap[pos + dir * (dist * i / steps)] = math.max(radius - 4, 8)
+					end
+				end
+			end
+
+			if not cfg.rbc.trackmobs then
+				for k in pairs(tracked.cogturrets) do
+					local Body = k:FindFirstChild("Body")
+
+					if Body and sameField(Body.Position) then
+						add(Body.Position, turretRadius)
+					end
+				end
+
+				for _, kind in ipairs({ "goldcogs", "cogs", "megamech" }) do
+					for k in pairs(tracked[kind]) do
+						local Body = k:FindFirstChild("Body")
+
+						if Body and sameField(Body.Position) then
+							add(Body.Position, mobRadius)
+
+							if opts.predict then
+								lead(k, Body.Position, mobRadius)
+							end
+						end
+					end
+				end
+			else
+				for kind, entitySet in pairs(getupvalue(require(ReplicatedStorage.LocalFlyingEntity).Destroy, 3)) do
+					if not (kind == "Bee" or kind == "Mechsquito") then
+						for entity in pairs(entitySet) do
+							if entity.Alive and sameField(entity.Pos) then
+								add(entity.Pos, opts.fight and 15 or entityRadius)
+
+								if entity.Moving and entity.PosNext then
+									rbc.Avoid(avoidMap, entity.Pos, entity.PosNext, 10)
+								end
+							end
+						end
+					end
+				end
+			end
+
+			for saw in pairs(tracked.cogsaws) do
+				rbc.Avoid(avoidMap, saw.Start, saw.End, 10)
+			end
+
+			return avoidMap, anchor
+		end,
+		Dodge = function(avoidMap)
+			if not avoidMap or next(avoidMap) == nil then
+				return false
+			end
+
+			local now = os.clock()
+			local pos = getRootPart().Position
+			local threatened = false
+
+			for point, radius in pairs(avoidMap) do
+				if radius <= 100 then
+					local flat = Vector3.new(point.X - pos.X, 0, point.Z - pos.Z)
+
+					if flat.Magnitude < radius * 0.6 then
+						threatened = true
+						break
+					end
+				end
+			end
+
+			if not threatened then
+				return false
+			end
+
+			if now - rbc.lastdodge < 0.2 then
+				return true
+			end
+
+			local function gapAt(point)
+				local minGap = math.huge
+
+				for p, r in pairs(avoidMap) do
+					if r <= 100 then
+						local gap = Vector3.new(p.X - point.X, 0, p.Z - point.Z).Magnitude - r
+
+						if gap < minGap then
+							minGap = gap
+						end
+					end
+				end
+
+				return minGap
+			end
+
+			local fieldPart = currentField
+
+			if not fieldPart then
+				return false
+			end
+
+			local half = fieldPart.Size / 2
+			local center = fieldPart.Position
+			local currentGap = gapAt(pos)
+			local bestPoint, bestScore, bestGap
+
+			for i = 0, 15 do
+				local angle = i / 16 * math.pi * 2
+				local dirX = math.cos(angle)
+				local dirZ = math.sin(angle)
+
+				for _, dist in ipairs({ 8, 14, 22 }) do
+					local cand = Vector3.new(pos.X + dirX * dist, pos.Y, pos.Z + dirZ * dist)
+
+					if math.abs(cand.X - center.X) <= half.X - 3 and math.abs(cand.Z - center.Z) <= half.Z - 3 then
+						local gap = gapAt(cand)
+						local score = gap - dist * 0.15
+
+						if isPathClear(cand, avoidMap, true, true) then
+							score -= 10
+						end
+
+						if not bestScore or score > bestScore then
+							bestPoint, bestScore, bestGap = cand, score, gap
+						end
+					end
+				end
+			end
+
+			if bestPoint and bestGap > currentGap + 2 then
+				rbc.lastdodge = now
+				nextMoveTime = now + 0.45
+				getHumanoid():MoveTo(bestPoint)
+				return true
+			end
+
+			return false
+		end,
+		MobList = function()
+			local list = {}
+			local kinds = {
+				{ "goldcogs", 1, "Golden Cogmowers" },
+				{ "megamech", 2, "Field Mega Mechsquitoes" },
+				{ "cogs", 3, "Field Cogmowers" },
+				{ "mech", 4, "Field Mechsquitoes" },
+			}
+
+			for _, kind in ipairs(kinds) do
+				for k in pairs(tracked[kind[1]]) do
+					local Body = k:FindFirstChild("Body")
+
+					if Body then
+						local field = getFieldAt(Body.Position)
+
+						if field and (availableFields[field.Name] or field == currentField) and not (field.Name == "Mountain Top Field" and tracked.mondo) then
+							table.insert(list, { pos = Body.Position, d = distanceTo(Body.Position), field = field, w = kind[2], label = kind[3] })
+						end
+					end
+				end
+			end
+
+			table.sort(list, function(a, b)
+				if a.w ~= b.w then
+					return a.w < b.w
+				end
+
+				return a.d < b.d
+			end)
+
+			return list
+		end,
+		HuntMobs = function(round)
+			local budget = cfg.rbc.huntmax or 150
+
+			if rbc.huntspent >= budget then
+				return false
+			end
+
+			local list = rbc.MobList()
+
+			if #list == 0 then
+				return false
+			end
+
+			logger.log("RBC: Round", round, "- ưu tiên đánh quái:", #list, "mob")
+
+			if cfg.rbc.mask and not localPlayer.Character:FindFirstChild(cfg.rbc.redmask) then
+				equipAccessory(cfg.rbc.redmask)
+			end
+
+			local spent = 0
+			local last = os.clock()
+
+			while rbc.Active() and spent < 25 and rbc.huntspent + spent < budget do
+				if not RunService.Heartbeat:Wait() then
+					break
+				end
+
+				local clock = os.clock()
+				spent += clock - last
+				last = clock
+
+				if getHumanoid().Health == 0 then
+					error("return", 0)
+				end
+
+				-- vẫn giữ stack precision: nếu sắp hết thì đi farm precision trước rồi quay lại đánh quái
+				rbc.GuardPrecision(0.35)
+				last = os.clock()
+
+				list = rbc.MobList()
+
+				if #list == 0 then
+					break
+				end
+
+				local target = list[1]
+				local fieldName = target.field.Name
+
+				setField(fieldName)
+				reportStatus(3)
+				goToField()
+
+				if cfg.combat.avoidmobs then
+					getAggroMobs()
+				end
+
+				if not (not cfg.autofarm.autosprinkler or farmState.field == fieldName) then
+					farmState:Handle()
+				end
+
+				if cfg.rbc.materialsenabled then
+					useItems({
+						RBC = true,
+						Round = "Round " .. round,
+						Mobs = { [target.label] = true },
+					})
+				end
+
+				if cfg.face.shiftlock then
+					input:handleShiftLock(true)
+				end
+
+				local avoidMap = rbc.BuildAvoid(fieldName, { predict = cfg.rbc.smartdodge ~= false, fight = true, hunt = true })
+
+				if cfg.rbc.smartdodge ~= false and rbc.Dodge(avoidMap) then
+					continue
+				end
+
+				farmStep({
+					rbc = true,
+					avoid = avoidMap,
+					origin = target.pos,
+					range = 38,
+					skipoverlap = true,
+				})
+			end
+
+			rbc.huntspent += spent
+
+			return true
 		end,
 		Priority = function(v131, targetPollen)
 			if not v131.Pollen and not v131.Field then
@@ -61802,6 +62227,7 @@ do
 			end
 
 			local now = os.clock()
+			rbc.huntspent = 0
 			local incompleteLabels = {}
 			local convertTasks = {}
 			local cogmowerTasks = {}
@@ -61883,6 +62309,11 @@ do
 									end
 								end
 							end
+						end
+
+						if rbc.IsMobRound(currentRound) then
+							rbc.GuardPrecision(0.5)
+							rbc.HuntMobs(currentRound)
 						end
 
 						local cogmowerTask = nil
@@ -62138,7 +62569,9 @@ do
 								local avoidMap = {}
 								local position2 = nil
 
-								if not cfg.rbc.trackmobs then
+								if cfg.rbc.smartdodge ~= false then
+									avoidMap, position2 = rbc.BuildAvoid(v140.Field, { predict = true, fight = rbc.IsMobRound(currentRound) })
+								elseif not cfg.rbc.trackmobs then
 									for k in pairs(tracked.cogturrets) do
 										local Body = k:FindFirstChild("Body")
 
@@ -62202,8 +62635,16 @@ do
 									rbc.Avoid(avoidMap, k.Start, k.End, 10)
 								end
 
+								if cfg.rbc.smartdodge ~= false and rbc.Dodge(avoidMap) then
+									continue
+								end
+
 								if not position2 then
-									farmStep({ rbc = true })
+									if cfg.rbc.smartdodge ~= false and next(avoidMap) ~= nil then
+										farmStep({ rbc = true, avoid = avoidMap, skipoverlap = true })
+									else
+										farmStep({ rbc = true })
+									end
 								else
 									farmStep({
 										rbc = true,
@@ -62297,41 +62738,7 @@ do
 			end
 
 			if cfg.rbc.precise then
-				local activeChallenge = gameApi:Cache({ "RoboChallenges", "ActiveChallenge" })
-				local precision = buffs.Precision
-
-				if (cfg.rbc.precisemin == 1 or not (not activeChallenge or not (cfg.rbc.precisemin <= activeChallenge.Round))) and (not precision or precision.Text.Text ~= "x10" or precision.Percent.Size.Y.Scale < 0.5) then
-					logger.log("Maintaining 10x Precision")
-					setField("Rose Field")
-					local now = os.clock()
-
-					while not (not (os.clock() - now < 90) or not (not buffs.Precision or buffs.Precision.Text.Text ~= "x10" or buffs.Precision.Percent.Size.Y.Scale < 0.5)) do
-						if not RunService.Heartbeat:Wait() then
-							break
-						end
-
-						if not cfg.convert.convertHoney and not cfg.convert.convertHiveBalloon or not shouldConvert(true) then
-							reportStatus(1, "Rose Field")
-							goToField()
-
-							if cfg.combat.avoidmobs then
-								getAggroMobs()
-							end
-
-							if not (not cfg.autofarm.autosprinkler or farmState.field == currentField.Name) then
-								farmState:Handle()
-							end
-
-							if cfg.face.shiftlock then
-								input:handleShiftLock(true)
-							end
-
-							farmStep({ nowait = true })
-						elseif shouldConvert() then
-							convertHoney()
-						end
-					end
-				end
+				rbc.KeepPrecision(0.5)
 			end
 
 			local buyAttempts = 0
@@ -65131,7 +65538,10 @@ which bees and get all 3 targets if
 			Puffshrooms.AddSlider("Minimum Level", nil, 1, 30, "puffshrooms", "min", { Left = true })
 			Puffshrooms.AddSlider("Maximum Level", nil, 1, 30, "puffshrooms", "max", { Left = true })
 			Puffshrooms.AddSlider("Minimum Time (seconds)", nil, 1, 60, "puffshrooms", "mintime", { Left = true })
-			Puffshrooms.AddDropdown("Minimum Rarity", { "Common", "Rare", "Epic" }, nil, nil, "puffshrooms", "rarity")
+			Puffshrooms.AddSwitch("Rarity Priority", nil, "puffshrooms", "raritypriority", {
+				Tooltip = "Ưu tiên puffshroom hiếm nhất (Mythic > Legendary > Epic > Rare > Common).\nĐang farm cái thường mà có cái hiếm hơn xuất hiện thì sẽ đổi sang cái hiếm hơn.",
+			})
+			Puffshrooms.AddDropdown("Minimum Rarity", { "Common", "Rare", "Epic", "Legendary", "Mythic" }, nil, nil, "puffshrooms", "rarity")
 			Puffshrooms.AddDropdown("Allowed Fields", availableFields, true, nil, "puffshrooms", "blacklistedfields", { Field = true, Multiple = true, Blacklist = true })
 			Puffshrooms.AddDropdown("Priority Fields", availableFields, true, nil, "puffshrooms", "priorityfields", { Field = true, Multiple = true })
 			followFolder.AddLabel("This will not work if hide other players is enabled")
@@ -66885,6 +67295,23 @@ which bees and get all 3 targets if
 				rbcFolder.AddSwitch("Reroll Bees For Digital", nil, "rbc", "rerollbees")
 				rbcFolder.AddSlider("Maximum Rerolls", nil, 0, 5, "rbc", "rerollbeesmax", { Left = true })
 				rbcFolder.AddSwitch("Kill Gold Cogmowers", nil, "rbc", "goldcogmowers")
+
+				rbcFolder.AddSwitch("Smart Mob Dodge", nil, "rbc", "smartdodge", {
+					Tooltip = "Dự đoán hướng đi của mob, né sớm và tự chạy ra\nkhi mob lại gần. Tắt để dùng cách né cũ.",
+				})
+				rbcFolder.AddSwitch("Prioritize Mobs On Rounds", nil, "rbc", "mobpriority", {
+					Tooltip = "Ở các round được chọn (mặc định 5/10/15/20) ưu tiên\nvào field đánh quái trước khi làm quest pollen.",
+				})
+
+				if type(cfg.rbc.mobrounds) ~= "table" then
+					cfg.rbc.mobrounds = { ["5"] = true, ["10"] = true, ["15"] = true, ["20"] = true }
+				end
+
+				rbcFolder.AddDropdown("Mob Priority Rounds", { "5", "10", "15", "20" }, nil, nil, "rbc", "mobrounds", { Multiple = true })
+				rbcFolder.AddSlider("Max Mob Hunt Time (s)", nil, 30, 280, "rbc", "huntmax", { Left = true })
+				rbcFolder.AddSwitch("Keep Precision On Mob Rounds", nil, "rbc", "keepprecision", {
+					Tooltip = "Đang đánh quái vẫn tự quay lại Rose Field nếu stack\nprecision x10 sắp hết (cần bật Maintain 10x Precision).",
+				})
 
 				rbcFolder.AddSwitch("Track Mobs", function(n)
 					if n then
@@ -69158,3 +69585,4 @@ buffs = nil
 handleAmuletPopup = nil
 nextMoveTime = nil
 collectObject = nil
+
