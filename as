@@ -42,10 +42,16 @@ local function getUrl(fileName, v5)
 		return _G.githuburl and _G.githuburl .. "/" .. fileName or "https://raw.githubusercontent.com/bssapro889/atlasbssnahrello/refs/heads/main/" .. fileName
 	end
 
-	if not v5 then
-		return _G.weburl and _G.weburl .. "/" .. fileName or "" .. fileName
+	local base
+	if v5 then
+		base = _G.serverurl
+	else
+		base = _G.weburl
 	end
-	return _G.serverurl and _G.serverurl .. "/" .. fileName or "" .. fileName
+	if not base then
+		return nil
+	end
+	return base .. "/" .. fileName
 end
 
 if game.PlaceId == 15579077077 then
@@ -4777,6 +4783,12 @@ do
 
 		local tierEntries = cfg.amulet[amuletKey .. "4"]
 		local selectedTier = cfg.amulet[amuletKey .. "3"]
+
+		if not state.amulets and not _G.weburl then
+			clone:Destroy()
+			ui.Notify("Amulet", "Ban nay thieu amulets.json")
+			return
+		end
 
 		if not state.amulets then
 			state.amulets = HttpService:JSONDecode(game:HttpGet(getUrl("amulets.json")))
@@ -42630,6 +42642,11 @@ do
 
 			if not (not cfg.amulet[amuletKind .. "2"] and not (not cfg.amulet[amuletKind .. "4"] or not string.find(text, cfg.amulet[amuletKind .. "3"]))) then
 				dismissRewardsPopUp(blockingGui)
+			elseif not state.amulets and not _G.weburl then
+				if not state.amuletWarned then
+					state.amuletWarned = true
+					ui.Notify("Amulet", "Thieu amulets.json, hay tu chon amulet")
+				end
 			elseif not amuletMatches(cfg.amulet[amuletKind .. "4"], text) then
 				dismissRewardsPopUp(blockingGui)
 			else
@@ -43846,7 +43863,7 @@ do
 		local honeyImage = nil
 
 		if not (not identifyexecutor_ or not string.find(identifyexecutor_, "Delta") and not string.find(identifyexecutor_, "VegaX") and not string.find(identifyexecutor_, "Codex") and not string.find(identifyexecutor_, "Volt") and not string.find(identifyexecutor_, "Velocity") and not string.find(identifyexecutor_, "Swift")) then
-			honeyImage = httprequest({
+			honeyImage = _G.serverurl and httprequest({
 				Method = "POST",
 				Url = getUrl("honey", true),
 				Headers = { ["Content-Type"] = "application/json" },
@@ -43871,7 +43888,9 @@ do
 			icon_url = getUrl("icon.png"),
 		}
 
-		embed.image = { url = "attachment://image.png" }
+		if honeyImage or _G.serverurl then
+			embed.image = { url = "attachment://image.png" }
+		end
 		embeds[1] = embed
 		message.embeds = embeds
 		local fields2 = message.embeds[1].fields
@@ -44042,7 +44061,7 @@ do
 					message[k] = payloadValue
 				end
 
-				response = http_request({
+				response = not _G.serverurl and { Success = false } or http_request({
 					Method = "POST",
 					Url = getUrl("honey/message", true),
 					Headers = { ["Content-Type"] = "application/json" },
@@ -44279,7 +44298,7 @@ Content-Disposition: form-data; name="payload_json"
 			end
 		end
 
-		if not (not cfg.webhook.graph or cfg.webhook.graphurl == "") then
+		if _G.serverurl and not (not cfg.webhook.graph or cfg.webhook.graphurl == "") then
 			local identifyexecutor_ = identifyexecutor and identifyexecutor()
 			local graphImage = nil
 
@@ -67357,6 +67376,11 @@ more accurate dodging]],
 				local webhookUrlBox = nil
 
 				webhookUrlBox = Webhook.AddTextBox("Webhook URL", function(url)
+					url = string.gsub(url, "%s+", "")
+					if url ~= "" and not string.match(url, "^https?://") then
+						url = "https://" .. url
+					end
+
 					if url == "" or not (not string.find(url, "discord.com/api/webhooks/") and not string.find(url, "discordapp.com/api/webhooks/")) then
 						webhook2.url = url
 						saveConfig()
@@ -67518,6 +67542,11 @@ more accurate dodging]],
 				local graphUrlBox = nil
 
 				graphUrlBox = graphFolder.AddTextBox("Webhook URL", function(graphurl)
+					graphurl = string.gsub(graphurl, "%s+", "")
+					if graphurl ~= "" and not string.match(graphurl, "^https?://") then
+						graphurl = "https://" .. graphurl
+					end
+
 					if graphurl == "" or not (not string.find(graphurl, "discord.com/api/webhooks/") and not string.find(graphurl, "discordapp.com/api/webhooks/")) then
 						webhook2.graphurl = graphurl
 						saveConfig()
@@ -67898,6 +67927,11 @@ more accurate dodging]],
 				Settings.AddHorizontalAlignment(10)
 
 				Settings.AddDropdown("Create Config", { "Default", "Blue", "Red" }, nil, function(presetType)
+					if presetType ~= "Default" and not _G.weburl then
+						ui.Notify("Config", "Ban nay khong co preset Blue/Red, hay chon Default")
+						return
+					end
+
 					local fileName = "Preset 1.json"
 
 					while isfile("atlas/" .. fileName) do
