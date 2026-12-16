@@ -57071,14 +57071,7 @@ local autofarmLoop
 do
 	local stickBugChallenge
 
-	stickBugChallenge = function()
-		if not cfg.stickbug.totem or next(tracked.totems) == nil then
-			return
-		end
-
-		logger.log("Stick Bug Challenge: destroying totems")
-		destroyTotems()
-	end
+	stickBugChallenge = function() end
 
 	local function findSprout()
 		local v123 = {}
@@ -65753,17 +65746,6 @@ which bees and get all 3 targets if
 				commandoFolder.AddDropdown("Kill Method", { "Walk", "Tween" }, nil, nil, "combat", "commandomethod")
 				commandoFolder.AddSwitch("Respawn When Shell", nil, "combat", "commandoshell")
 				commandoFolder.AddSwitch("Help Alt", nil, "combat", "commandohelp")
-
-				do
-					local stickFolder = combat.AddFolder("Stick Bug Challenge", true)
-
-					stickFolder.AddSwitch("Auto Stick Bug Challenge", nil, "stickbug", "enabled", { Tween = true })
-					stickFolder.AddSwitch("Destroy Totems", nil, "stickbug", "totem")
-					stickFolder.AddSwitch("Collect Loot After Totems", nil, "stickbug", "loot")
-					stickFolder.AddSwitch("Auto Stick Bug Amulet", nil, "amulet", "sb")
-					stickFolder.AddSwitch("Auto Keep Old", nil, "amulet", "sb2")
-					stickFolder.AddAmuletModal("Stick Bug Amulet", "sb")
-				end
 
 				if state.beesmas then
 					local Beesmas = combat.AddFolder("Beesmas", true)
