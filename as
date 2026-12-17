@@ -667,6 +667,7 @@ local cfg = {
 		disconnectid = "",
 		graph = false,
 		graphurl = "",
+		honeyimage = true,
 		natro = false,
 		dashboard = false,
 		key = "",
@@ -43844,6 +43845,241 @@ do
 		end
 	end
 
+	-- Vẽ ảnh Honey/Pollen giống thanh HUD trong game (không cần server Atlas): tự encode PNG bằng Luau
+	local renderHoneyImage
+
+	do
+		local FONT = {
+			["0"] = { "01110", "10001", "10011", "10101", "11001", "10001", "01110" },
+			["1"] = { "00100", "01100", "00100", "00100", "00100", "00100", "01110" },
+			["2"] = { "01110", "10001", "00001", "00010", "00100", "01000", "11111" },
+			["3"] = { "11110", "00001", "00001", "01110", "00001", "00001", "11110" },
+			["4"] = { "00010", "00110", "01010", "10010", "11111", "00010", "00010" },
+			["5"] = { "11111", "10000", "11110", "00001", "00001", "10001", "01110" },
+			["6"] = { "00110", "01000", "10000", "11110", "10001", "10001", "01110" },
+			["7"] = { "11111", "00001", "00010", "00100", "01000", "01000", "01000" },
+			["8"] = { "01110", "10001", "10001", "01110", "10001", "10001", "01110" },
+			["9"] = { "01110", "10001", "10001", "01111", "00001", "00010", "01100" },
+			[","] = { "00000", "00000", "00000", "00000", "01100", "00100", "01000" },
+			["/"] = { "00001", "00010", "00010", "00100", "01000", "01000", "10000" },
+			["("] = { "00010", "00100", "01000", "01000", "01000", "00100", "00010" },
+			[")"] = { "01000", "00100", "00010", "00010", "00010", "00100", "01000" },
+			["+"] = { "00000", "00100", "00100", "11111", "00100", "00100", "00000" },
+			["-"] = { "00000", "00000", "00000", "11111", "00000", "00000", "00000" },
+			["H"] = { "10001", "10001", "10001", "11111", "10001", "10001", "10001" },
+			["P"] = { "11110", "10001", "10001", "11110", "10000", "10000", "10000" },
+			["o"] = { "00000", "00000", "01110", "10001", "10001", "10001", "01110" },
+			["n"] = { "00000", "00000", "10110", "11001", "10001", "10001", "10001" },
+			["e"] = { "00000", "00000", "01110", "10001", "11111", "10000", "01110" },
+			["y"] = { "00000", "00000", "10001", "10001", "01111", "00001", "01110" },
+			["l"] = { "01100", "00100", "00100", "00100", "00100", "00100", "01110" },
+			["s"] = { "00000", "00000", "01111", "10000", "01110", "00001", "11110" },
+			["c"] = { "00000", "00000", "01110", "10001", "10000", "10001", "01110" },
+		}
+
+		-- bảng màu: 0 trong suốt, 1 nền kem, 2 chữ nhãn, 3 viên thuốc xám, 4 vàng honey, 5 trắng
+		local PALETTE = { { 0, 0, 0 }, { 233, 226, 209 }, { 35, 35, 35 }, { 112, 108, 94 }, { 255, 224, 120 }, { 255, 255, 255 } }
+		local SCALE = 3
+		local CELL_W = 6 * SCALE
+		local CELL_H = 7 * SCALE
+
+		local crcTable = {}
+
+		for i = 0, 255 do
+			local c = i
+
+			for _ = 1, 8 do
+				if bit32.band(c, 1) == 1 then
+					c = bit32.bxor(bit32.rshift(c, 1), 0xEDB88320)
+				else
+					c = bit32.rshift(c, 1)
+				end
+			end
+
+			crcTable[i] = c
+		end
+
+		local function crc32(str)
+			local c = 0xFFFFFFFF
+
+			for i = 1, #str do
+				c = bit32.bxor(crcTable[bit32.band(bit32.bxor(c, string.byte(str, i)), 0xFF)], bit32.rshift(c, 8))
+			end
+
+			return bit32.bxor(c, 0xFFFFFFFF)
+		end
+
+		local function adler32(str)
+			local a, b = 1, 0
+
+			for i = 1, #str do
+				a = (a + string.byte(str, i)) % 65521
+				b = (b + a) % 65521
+			end
+
+			return b * 65536 + a
+		end
+
+		local function be32(n)
+			return string.char(bit32.band(bit32.rshift(n, 24), 255), bit32.band(bit32.rshift(n, 16), 255), bit32.band(bit32.rshift(n, 8), 255), bit32.band(n, 255))
+		end
+
+		local function chunk(kind, data)
+			return be32(#data) .. kind .. data .. be32(crc32(kind .. data))
+		end
+
+		local function encodePng(width, height, pixels)
+			local rows = {}
+
+			for y = 1, height do
+				rows[y] = "\0" .. string.char(table.unpack(pixels[y]))
+			end
+
+			local raw = table.concat(rows)
+			local parts = { "\120\1" }
+			local pos = 1
+
+			while pos <= #raw do
+				local size = math.min(65535, #raw - pos + 1)
+				local final = (pos + size > #raw) and 1 or 0
+				local nlen = 65535 - size
+
+				table.insert(parts, string.char(final, size % 256, math.floor(size / 256), nlen % 256, math.floor(nlen / 256)))
+				table.insert(parts, string.sub(raw, pos, pos + size - 1))
+				pos += size
+			end
+
+			table.insert(parts, be32(adler32(raw)))
+
+			local plte = {}
+			local trns = {}
+
+			for i, color in ipairs(PALETTE) do
+				table.insert(plte, string.char(color[1], color[2], color[3]))
+				table.insert(trns, string.char(i == 1 and 0 or 255))
+			end
+
+			return "\137PNG\r\n\26\n"
+				.. chunk("IHDR", be32(width) .. be32(height) .. string.char(8, 3, 0, 0, 0))
+				.. chunk("PLTE", table.concat(plte))
+				.. chunk("tRNS", table.concat(trns))
+				.. chunk("IDAT", table.concat(parts))
+				.. chunk("IEND", "")
+		end
+
+		local function commas(value)
+			local text = string.format("%.0f", math.max(value or 0, 0))
+			local reversed = string.reverse(text)
+			reversed = string.gsub(reversed, "(%d%d%d)", "%1,")
+			text = string.reverse(reversed)
+
+			return (string.gsub(text, "^,", ""))
+		end
+
+		local function perSec(label)
+			local text = string.gsub(tostring(label or ""), "[()%s]", "")
+
+			if text == "" then
+				text = "+0/sec"
+			end
+
+			if not string.find(text, "^[+-]") then
+				text = "+" .. text
+			end
+
+			if not string.find(text, "/sec", 1, true) then
+				text = text .. "/sec"
+			end
+
+			return "(" .. text .. ")"
+		end
+
+		renderHoneyImage = function(stats)
+			local rows = {
+				{ label = "Honey", value = commas(stats.honey) .. " " .. perSec(stats.honeypersec), color = 4 },
+				{ label = "Pollen", value = commas(stats.pollen) .. "/" .. commas(stats.backpack) .. " " .. perSec(stats.pollenpersec), color = 5 },
+			}
+
+			local function textWidth(text)
+				return #text * CELL_W - SCALE
+			end
+
+			local margin, gap = 4, 8
+			local panelH = CELL_H + 28
+			local pillH = CELL_H + 16
+			local labelW = textWidth("Pollen")
+			local valueW = math.max(textWidth(rows[1].value), textWidth(rows[2].value))
+			local panelW = 16 + labelW + 14 + valueW + 28 + 16
+			local width = panelW + margin * 2
+			local height = panelH * 2 + gap + margin * 2
+			local pixels = {}
+
+			for y = 1, height do
+				local row = {}
+
+				for x = 1, width do
+					row[x] = 0
+				end
+
+				pixels[y] = row
+			end
+
+			local function fillRounded(x0, y0, w, h, radius, color)
+				for y = y0, y0 + h - 1 do
+					for x = x0, x0 + w - 1 do
+						local dx = math.max(x0 + radius - x, x - (x0 + w - 1 - radius), 0)
+						local dy = math.max(y0 + radius - y, y - (y0 + h - 1 - radius), 0)
+
+						if dx * dx + dy * dy <= radius * radius and pixels[y + 1] and pixels[y + 1][x + 1] then
+							pixels[y + 1][x + 1] = color
+						end
+					end
+				end
+			end
+
+			local function drawText(x0, y0, text, color)
+				for i = 1, #text do
+					local glyph = FONT[string.sub(text, i, i)]
+
+					if glyph then
+						for r = 1, 7 do
+							for c = 1, 5 do
+								if string.sub(glyph[r], c, c) == "1" then
+									local px = x0 + (i - 1) * CELL_W + (c - 1) * SCALE
+									local py = y0 + (r - 1) * SCALE
+
+									for sy = 0, SCALE - 1 do
+										for sx = 0, SCALE - 1 do
+											local line = pixels[py + sy + 1]
+
+											if line and line[px + sx + 1] then
+												line[px + sx + 1] = color
+											end
+										end
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+
+			for index, row in ipairs(rows) do
+				local panelY = margin + (index - 1) * (panelH + gap)
+				local pillY = panelY + (panelH - pillH) // 2
+				local labelX = margin + 16
+				local pillX = labelX + labelW + 14
+
+				fillRounded(margin, panelY, panelW, panelH, 14, 1)
+				drawText(labelX, panelY + (panelH - CELL_H) // 2, row.label, 2)
+				fillRounded(pillX, pillY, valueW + 28, pillH, 12, 3)
+				drawText(pillX + 14, pillY + (pillH - CELL_H) // 2, row.value, row.color)
+			end
+
+			return encodePng(width, height, pixels)
+		end
+	end
+
 	discord.SendHoney = function(v121, isTest)
 		if not cfg.webhook.enabled or cfg.webhook.url == "" or state.disconnect then
 			return
@@ -43876,6 +44112,16 @@ do
 				Headers = { ["Content-Type"] = "application/json" },
 				Body = HttpService:JSONEncode(statsPayload),
 			}, "Failed to get honey image:")
+		end
+
+		if not honeyImage and cfg.webhook.honeyimage ~= false then
+			local okImage, image = pcall(renderHoneyImage, statsPayload)
+
+			if okImage then
+				honeyImage = image
+			else
+				logger.warn("Failed to render honey image:", image)
+			end
 		end
 
 		local message = { username = "Atlas BSS", avatar_url = getUrl("icon.png"), webhook = cfg.webhook.url }
@@ -57071,7 +57317,225 @@ local autofarmLoop
 do
 	local stickBugChallenge
 
-	stickBugChallenge = function() end
+	local nextSpawnTry = 0
+	local circleAngle = 0
+
+	local function findStickBug()
+		for k in pairs(tracked.stickbug) do
+			if k.Parent and not string.find(k.Name, "Nymph") then
+				local field = getFieldAt(k:GetPivot().Position)
+
+				if field and availableFields[field.Name] then
+					return k, field
+				end
+			end
+		end
+	end
+
+	-- chấm điểm các lựa chọn hội thoại của Stick Bug để chọn đúng nút bắt đầu challenge
+	local function pickOption(buttons, wantTickets)
+		local best, bestScore = nil, 0
+
+		for _, button in ipairs(buttons) do
+			local text = string.lower(button.Text)
+			local score = 0
+
+			for _, word in ipairs({ "challenge", "fight", "battle", "start", "begin", "ready", "accept" }) do
+				if string.find(text, word, 1, true) then
+					score += 5
+					break
+				end
+			end
+
+			if string.find(text, "%f[%a]yes%f[%A]") then
+				score += 5
+			end
+
+			if string.find(text, "ticket", 1, true) then
+				score += wantTickets and 10 or -10
+			end
+
+			for _, word in ipairs({ "later", "bye", "never", "cancel", "leave", "not now", "stop", "nothing" }) do
+				if string.find(text, word, 1, true) then
+					score -= 20
+					break
+				end
+			end
+
+			if string.find(text, "%f[%a]no%f[%A]") then
+				score -= 20
+			end
+
+			if score > bestScore then
+				best, bestScore = button, score
+			end
+		end
+
+		return best
+	end
+
+	local function startStickBug(useTickets)
+		local dialog = gameGui.Dialog
+		local npc = workspace.NPCs:FindFirstChild("Stick Bug")
+
+		if not npc or not npc:FindFirstChild("Platform") then
+			logger.warn("Stick Bug Challenge: không tìm thấy NPC Stick Bug")
+			return false
+		end
+
+		logger.log("Stick Bug Challenge: starting" .. (useTickets and " (tickets allowed)" or ""))
+		goTo(npc.Platform.Position, "Stick Bug")
+		secureCall(gameApi.NPCs, localPlayer, npc)
+		local now = os.clock()
+
+		while not dialog.Visible and os.clock() - now < 2 do
+			RunService.Heartbeat:Wait()
+		end
+
+		if not dialog.Visible then
+			logger.warn("Stick Bug Challenge: failed to open dialog")
+			return false
+		end
+
+		local optionFrame = dialog.OptionFrame
+		local picked = false
+		local now2 = os.clock()
+
+		while dialog.Visible and os.clock() - now2 < 20 do
+			if not optionFrame.Visible then
+				local incrementDialogue = localPlayer.PlayerGui.Camera.Controllers.NPC.IncrementDialogue
+				secureCall(incrementDialogue.Invoke, incrementDialogue)
+				RunService.Heartbeat:Wait()
+			else
+				local buttons = {}
+				local texts = {}
+
+				for i = 1, 3 do
+					local button = optionFrame:FindFirstChild("Option" .. i)
+
+					if button and button.Visible then
+						table.insert(buttons, button)
+						table.insert(texts, button.Text)
+					end
+				end
+
+				-- in ra chữ của các nút để biết game hiện lựa chọn gì (dùng khi cần chỉnh lại)
+				logger.log("Stick Bug Challenge: dialog options:", table.concat(texts, " | "))
+				local choice = pickOption(buttons, useTickets)
+
+				if not choice then
+					skipDialog(dialog)
+					break
+				end
+
+				input:pressButton(choice, true, true)
+				picked = true
+				input:questionBox(true, 2)
+				task.wait(0.5)
+			end
+		end
+
+		if not picked then
+			logger.warn("Stick Bug Challenge: chưa có lựa chọn bắt đầu (đang cooldown hoặc thiếu ticket?)")
+			return false
+		end
+
+		local now3 = os.clock()
+
+		while os.clock() - now3 < 10 do
+			if findStickBug() then
+				return true
+			end
+
+			RunService.Heartbeat:Wait()
+		end
+
+		return false
+	end
+
+	stickBugChallenge = function()
+		if cfg.stickbug.totem and next(tracked.totems) ~= nil then
+			logger.log("Stick Bug Challenge: destroying totems")
+			destroyTotems()
+		end
+
+		local bug, field = findStickBug()
+
+		if not bug then
+			-- Auto Spawn: tự bắt đầu challenge; Maintain Nymph Blessing: bắt đầu lại khi buff hết
+			local wantSpawn = cfg.stickbug.spawn or (cfg.stickbug.maintain and not buffs.NymphBlessing)
+
+			if not wantSpawn or os.clock() < nextSpawnTry then
+				return
+			end
+
+			nextSpawnTry = os.clock() + 600
+
+			if startStickBug(cfg.stickbug.tickets) then
+				nextSpawnTry = os.clock() + 120
+				bug, field = findStickBug()
+			end
+
+			if not bug then
+				return
+			end
+		end
+
+		logger.log("Stick Bug Challenge: fighting in", field.Name)
+		local now = os.clock()
+
+		while cfg.stickbug.enabled and os.clock() - now < 240 do
+			if not RunService.Heartbeat:Wait() then
+				break
+			end
+
+			-- Stick Bug đổi field thì bám theo; có totem thì thoát ra để phá totem trước
+			bug, field = findStickBug()
+
+			if not bug or (cfg.stickbug.totem and next(tracked.totems) ~= nil) then
+				break
+			end
+
+			setField(field.Name)
+
+			if not cfg.convert.convertHoney and not cfg.convert.convertHiveBalloon or not shouldConvert(true) then
+				reportStatus(3)
+
+				if cfg.combat.avoidmobs then
+					getAggroMobs()
+				end
+
+				if not (not cfg.autofarm.autosprinkler or farmState.field == field.Name) then
+					goToField()
+					farmState:Handle()
+				end
+
+				if cfg.face.shiftlock then
+					input:handleShiftLock(true)
+				end
+
+				if cfg.stickbug.circle then
+					-- Tween In Circle: tween vòng tròn quanh field để sticknymph không bắt được
+					local zone = workspace.FlowerZones[field.Name]
+					local center = zone.Position
+					local radius = math.clamp(math.min(zone.Size.X, zone.Size.Z) * 0.3, 10, 30)
+
+					circleAngle += math.pi / 6
+					tweenTo(Vector3.new(center.X + math.cos(circleAngle) * radius, center.Y + 4, center.Z + math.sin(circleAngle) * radius), true, true)
+				else
+					goToField()
+
+					if field.Name ~= "Mountain Top Field" or not tracked.mondo or not handleMondoChick then
+						farmStep({ skipoverlap = true })
+					else
+						handleMondoChick(true)
+					end
+				end
+			elseif shouldConvert() then
+				convertHoney()
+			end
+		end
+	end
 
 	local function findSprout()
 		local v123 = {}
@@ -65747,6 +66211,23 @@ which bees and get all 3 targets if
 				commandoFolder.AddSwitch("Respawn When Shell", nil, "combat", "commandoshell")
 				commandoFolder.AddSwitch("Help Alt", nil, "combat", "commandohelp")
 
+				do
+					local stickFolder = combat.AddFolder("Stick Bug Challenge", true)
+
+					stickFolder.AddSwitch("Auto Stick Bug", nil, "stickbug", "enabled", { Tween = true })
+					stickFolder.AddSwitch("Tween In Circle", nil, "stickbug", "circle", {
+						Tooltip = "Tween vòng tròn quanh field khi đánh Stick Bug\nđể tránh sticknymph bắt được hoặc hất lên.",
+					})
+					stickFolder.AddSwitch("Destroy Totems", nil, "stickbug", "totem")
+					stickFolder.AddSwitch("Collect Loot", nil, "stickbug", "loot")
+					stickFolder.AddSwitch("Auto Spawn", nil, "stickbug", "spawn")
+					stickFolder.AddSwitch("Use Tickets", nil, "stickbug", "tickets")
+					stickFolder.AddSwitch("Maintain Nymph Blessing", nil, "stickbug", "maintain")
+					stickFolder.AddSwitch("Auto Stick Bug Amulet", nil, "amulet", "sb")
+					stickFolder.AddSwitch("Auto Keep Old", nil, "amulet", "sb2")
+					stickFolder.AddAmuletModal("Stick Bug Amulet", "sb")
+				end
+
 				if state.beesmas then
 					local Beesmas = combat.AddFolder("Beesmas", true)
 					controls["Auto Snowbear"] = Beesmas.AddSwitch("Auto Snowbear", nil, "beesmas", "snowbear")
@@ -67914,6 +68395,9 @@ more accurate dodging]],
 
 				Webhook.Toggle(true)
 				webhookFolder.AddSwitch("Send Balloon Pollen", nil, "webhook", "balloon")
+				webhookFolder.AddSwitch("Honey Image", nil, "webhook", "honeyimage", {
+					Tooltip = "Gửi kèm ảnh Honey/Pollen (giống thanh HUD) trong Honey Update.\nẢnh tự vẽ trong script, không cần server Atlas.",
+				})
 				webhookFolder.AddSwitch("Send Nectars", nil, "webhook", "nectars")
 				webhookFolder.AddSwitch("Send Planters", nil, "webhook", "planters")
 
