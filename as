@@ -35,6 +35,10 @@ local userIdFlags = {
 }
 
 local function getUrl(fileName, v5)
+	if fileName == "icon.png" and _G.KietAvatarUrl then
+		return _G.KietAvatarUrl
+	end
+
 	if fileName == "script.lua" then
 	end
 
@@ -526,7 +530,7 @@ local cfg = {
 		highlvlpriority = false,
 		priorityfields = false,
 		rarity = "Common",
-		raritypriority = true,
+		priorityby = "Rarity",
 		maintain = false,
 		mintime = 30,
 		min = 1,
@@ -662,12 +666,13 @@ local cfg = {
 		console = false,
 		stickers = false,
 		beequips = false,
-		questdone2 = false,
+		questdone2 = true,
 		disconnect = false,
 		disconnectid = "",
 		graph = false,
 		graphurl = "",
 		honeyimage = true,
+		avatar = true,
 		natro = false,
 		dashboard = false,
 		key = "",
@@ -5600,6 +5605,7 @@ do
 		mech = {},
 		cogturrets = {},
 		cogsaws = {},
+		mechshots = {},
 		goldcogs = {},
 		megamech = {},
 		partycog = {},
@@ -42010,6 +42016,95 @@ do
 						return true
 					end
 
+					if effectName == "MechsquitoShot" and tracked.mechshots and type(effectData) == "table" then
+						-- đạn của Mechsquito/Mega Mechsquito: ghi lại điểm bắn + điểm tới để RBC né
+						pcall(function()
+							local startPos, endPos
+
+							for _, key in ipairs({ "Pos1", "Start", "StartPos", "Origin", "From", "P1", "Pos" }) do
+								if typeof(effectData[key]) == "Vector3" then
+									startPos = effectData[key]
+									break
+								end
+							end
+
+							for _, key in ipairs({ "Pos2", "End", "EndPos", "Dest", "To", "P2", "Goal", "TargetPos", "Target" }) do
+								local value = effectData[key]
+
+								if typeof(value) == "Vector3" then
+									endPos = value
+									break
+								elseif typeof(value) == "Instance" then
+									local character = value:IsA("Player") and value.Character or value
+									local part = character:IsA("BasePart") and character or character:FindFirstChild("HumanoidRootPart")
+
+									if part then
+										endPos = part.Position
+										break
+									end
+								end
+							end
+
+							if not startPos or not endPos then
+								local vectors = {}
+
+								for _, value in pairs(effectData) do
+									if typeof(value) == "Vector3" then
+										table.insert(vectors, value)
+									end
+								end
+
+								startPos = startPos or vectors[1]
+								endPos = endPos or vectors[2]
+							end
+
+							if not startPos then
+								return
+							end
+
+							if not endPos then
+								local root = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
+								endPos = root and root.Position or startPos
+							end
+
+							local life = 1.5
+							local endTime = effectData.EndTime
+
+							if type(endTime) == "number" then
+								local remaining = endTime - workspace.ServerTime.Value
+
+								if remaining > 0.1 and remaining < 10 then
+									life = remaining
+								end
+							elseif type(effectData.Dur) == "number" then
+								life = effectData.Dur
+							end
+
+							life = math.clamp(life, 0.5, 5)
+							local shot = { Start = startPos, End = endPos, t0 = os.clock(), life = life }
+							tracked.mechshots[shot] = true
+							threadCount += 1
+
+							threads.list[threadCount] = task.delay(life + 0.5, function()
+								if tracked then
+									tracked.mechshots[shot] = nil
+								end
+							end)
+
+							-- in tên các trường dữ liệu của vài viên đạn đầu để chỉnh lại nếu game đặt tên khác
+							if (owner.shotlogs or 0) < 3 then
+								owner.shotlogs = (owner.shotlogs or 0) + 1
+								local keys = {}
+
+								for key, value in pairs(effectData) do
+									table.insert(keys, tostring(key) .. "=" .. typeof(value))
+								end
+
+								logger.log("MechsquitoShot:", table.concat(keys, ", "))
+							end
+						end)
+					end
+
 					if effectName == "CogSawProjectile" then
 						local sawEntry = { Start = effectData.Pos1, End = effectData.Pos2 }
 						threadCount += 1
@@ -42214,7 +42309,19 @@ do
 					pcall(function() ui.Notify("Quest Of Legends", "Da xong, tat Auto Black Bear") end)
 				end
 
-				discord.Send(string.gsub(string.gsub(displayName, npc .. ": ", ""), "Bear 2", "Bear"), (npc == "Polar Bear" and "Polar Power: " .. string.gsub(buffs.PolarBear.Text, "x", "") .. " <:PolarPower:1290695100439072798>" or "Total " .. string.gsub(npc, "Bear 2", "Bear") .. " Quests: " .. v122) .. "\nTimestamp: <t:" .. os.time() .. ":R>")
+				local questTitle = string.gsub(string.gsub(displayName, npc .. ": ", ""), "Bear 2", "Bear")
+				local bearName = string.gsub(npc, "Bear 2", "Bear")
+				local questLines = { "Bear: " .. bearName }
+
+				if npc == "Polar Bear" then
+					table.insert(questLines, "Polar Power: " .. string.gsub(buffs.PolarBear.Text, "x", "") .. " <:PolarPower:1290695100439072798>")
+				else
+					table.insert(questLines, "Total " .. bearName .. " Quests: " .. v122)
+				end
+
+				table.insert(questLines, "Quests Done: " .. stats["Quests Done"])
+				table.insert(questLines, "Timestamp: <t:" .. os.time() .. ":R>")
+				discord.Send(questTitle, table.concat(questLines, "\n"))
 			end
 		end,
 		StationSpawn = function(stationData)
@@ -43780,7 +43887,57 @@ do
 		end
 	end
 
+	-- Avatar webhook: ảnh nhúng sẵn trong script, tự đặt làm avatar mặc định của webhook (PATCH 1 lần mỗi phiên)
+	local WEBHOOK_AVATAR = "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"
+
+	discord.EnsureAvatar = function()
+		if cfg.webhook.avatar == false or cfg.webhook.url == "" or discord.avatarBusy then
+			return
+		end
+
+		local id, token = string.match(cfg.webhook.url, "webhooks/(%d+)/([%w_%-]+)")
+
+		if not id or (_G.KietAvatarId == id and _G.KietAvatarUrl) then
+			return
+		end
+
+		discord.avatarBusy = true
+
+		local ok, err = pcall(function()
+			local hash = cache and cache.webhookavatar and cache.webhookavatar.id == id and cache.webhookavatar.hash
+
+			if not hash then
+				local body = httprequest({
+					Method = "PATCH",
+					Url = "https://discord.com/api/webhooks/" .. id .. "/" .. token,
+					Headers = { ["Content-Type"] = "application/json" },
+					Body = HttpService:JSONEncode({ avatar = "data:image/jpeg;base64," .. WEBHOOK_AVATAR }),
+				}, "Failed to set webhook avatar:")
+
+				hash = body and HttpService:JSONDecode(body).avatar
+			end
+
+			if hash then
+				_G.KietAvatarId = id
+				_G.KietAvatarUrl = "https://cdn.discordapp.com/avatars/" .. id .. "/" .. hash .. ".png"
+
+				if cache then
+					cache.webhookavatar = { id = id, hash = hash }
+					saveConfig(true)
+				end
+			end
+		end)
+
+		discord.avatarBusy = false
+
+		if not ok then
+			logger.warn("Failed to set webhook avatar:", err)
+		end
+	end
+
 	discord.Send = function(title, message, showExecutor)
+		discord.EnsureAvatar()
+
 		httprequest({
 			Method = "POST",
 			Url = cfg.webhook.url,
@@ -44084,6 +44241,7 @@ do
 		if not cfg.webhook.enabled or cfg.webhook.url == "" or state.disconnect then
 			return
 		end
+		discord.EnsureAvatar()
 		local start = state.start
 		local uptime = os.clock() - start
 
@@ -57044,7 +57202,13 @@ local function findPuffshroom(priorityField, currentPuff, currentRarity)
 	local rarityRank = { Common = 1, Rare = 2, Epic = 3, Legendary = 4, Mythic = 5 }
 	local minRank = rarityRank[cfg.puffshrooms.rarity] or 1
 	local currentRank = currentRarity and (rarityRank[currentRarity] or 1) or nil
-	local rarityFirst = cfg.puffshrooms.raritypriority ~= false
+	local priorityBy = cfg.puffshrooms.priorityby
+
+	if priorityBy ~= "Level" and priorityBy ~= "Distance" then
+		priorityBy = "Rarity"
+	end
+
+	local rarityFirst = priorityBy == "Rarity"
 	local bestPuffshroom = nil
 
 	for k in pairs(tracked.puffshrooms) do
@@ -57127,11 +57291,16 @@ local function findPuffshroom(priorityField, currentPuff, currentRarity)
 
 			if not bestPuffshroom then
 				better = true
-			elseif rarityFirst and puffRank ~= bestPuffshroom.rank then
+			elseif priorityBy == "Rarity" and puffRank ~= bestPuffshroom.rank then
+				-- Priority = Rarity: độ hiếm quyết định trước, level chỉ để phân thắng bại khi cùng độ hiếm
+				better = puffRank > bestPuffshroom.rank
+			elseif priorityBy == "Level" and puffLevel ~= bestPuffshroom.lvl then
+				better = puffLevel > bestPuffshroom.lvl
+			elseif priorityBy == "Level" and puffRank ~= bestPuffshroom.rank then
 				better = puffRank > bestPuffshroom.rank
 			elseif isPriorityField ~= bestPuffshroom.priofield then
 				better = isPriorityField
-			elseif cfg.puffshrooms.highlvlpriority and puffLevel ~= bestPuffshroom.lvl then
+			elseif priorityBy == "Rarity" and cfg.puffshrooms.highlvlpriority and puffLevel ~= bestPuffshroom.lvl then
 				better = puffLevel > bestPuffshroom.lvl
 			else
 				better = distance < bestPuffshroom.d
@@ -61834,6 +62003,29 @@ do
 				rbc.Avoid(avoidMap, saw.Start, saw.End, 10)
 			end
 
+			-- đạn của Mechsquito / Mega Mechsquito: né đoạn đường đạn còn sắp bay tới
+			if tracked.mechshots then
+				for shot in pairs(tracked.mechshots) do
+					local elapsed = now - shot.t0
+
+					if elapsed <= shot.life + 0.3 then
+						local delta = shot.End - shot.Start
+						local from = shot.Start + delta * math.clamp(elapsed / shot.life, 0, 1)
+						local to = shot.End
+
+						if delta.Magnitude > 0.1 then
+							to = shot.End + delta.Unit * 8
+						end
+
+						local steps = math.max(1, math.floor((to - from).Magnitude / 6))
+
+						for i = 0, steps do
+							avoidMap[from + (to - from) * (i / steps)] = 12
+						end
+					end
+				end
+			end
+
 			return avoidMap, anchor
 		end,
 		Dodge = function(avoidMap)
@@ -66056,13 +66248,15 @@ which bees and get all 3 targets if
 				end
 			end, "puffshrooms", "enabled")
 
-			Puffshrooms.AddSwitch("High Level Priority", nil, "puffshrooms", "highlvlpriority")
+			Puffshrooms.AddSwitch("High Level Priority", nil, "puffshrooms", "highlvlpriority", {
+				Tooltip = "Chỉ dùng khi Priority = Rarity: cùng độ hiếm thì ưu tiên level cao hơn.",
+			})
 			Puffshrooms.AddSwitch("Maintain 100x Blessing", nil, "puffshrooms", "maintain")
 			Puffshrooms.AddSlider("Minimum Level", nil, 1, 30, "puffshrooms", "min", { Left = true })
 			Puffshrooms.AddSlider("Maximum Level", nil, 1, 30, "puffshrooms", "max", { Left = true })
 			Puffshrooms.AddSlider("Minimum Time (seconds)", nil, 1, 60, "puffshrooms", "mintime", { Left = true })
-			Puffshrooms.AddSwitch("Rarity Priority", nil, "puffshrooms", "raritypriority", {
-				Tooltip = "Ưu tiên puffshroom hiếm nhất (Mythic > Legendary > Epic > Rare > Common).\nĐang farm cái thường mà có cái hiếm hơn xuất hiện thì sẽ đổi sang cái hiếm hơn.",
+			Puffshrooms.AddDropdown("Priority", { "Rarity", "Level", "Distance" }, nil, nil, "puffshrooms", "priorityby", {
+				Tooltip = "Rarity: ưu tiên loại hiếm nhất (Mythic > Legendary > Epic > Rare > Common),\nđang farm con thường mà có con hiếm hơn xuất hiện thì đổi sang.\nLevel: ưu tiên level cao nhất, rồi mới tới độ hiếm.\nDistance: ưu tiên con gần nhất.",
 			})
 			Puffshrooms.AddDropdown("Minimum Rarity", { "Common", "Rare", "Epic", "Legendary", "Mythic" }, nil, nil, "puffshrooms", "rarity")
 			Puffshrooms.AddDropdown("Allowed Fields", availableFields, true, nil, "puffshrooms", "blacklistedfields", { Field = true, Multiple = true, Blacklist = true })
@@ -67837,8 +68031,34 @@ which bees and get all 3 targets if
 				rbcFolder.AddSlider("Maximum Rerolls", nil, 0, 5, "rbc", "rerollbeesmax", { Left = true })
 				rbcFolder.AddSwitch("Kill Gold Cogmowers", nil, "rbc", "goldcogmowers")
 
-				rbcFolder.AddSwitch("Smart Mob Dodge", nil, "rbc", "smartdodge", {
-					Tooltip = "Dự đoán hướng đi của mob, né sớm và tự chạy ra\nkhi mob lại gần. Tắt để dùng cách né cũ.",
+				rbcFolder.AddSwitch("Smart Mob Dodge", function(n)
+					if n and isfunctionhooked and hookfunction and newcclosure then
+						local hooked, hookError = pcall(function()
+							local clientRun = require(ReplicatedStorage.LocalFX).ClientRun
+
+							if not isfunctionhooked(clientRun) then
+								local original
+
+								original = hookfunction(clientRun, newcclosure(function(...)
+									local args = { ... }
+									local effectKind, effectInfo = args[1], args[2]
+
+									if not effectKind or not effectInfo or not tracked or tokenFilter:LocalFX(effectKind, effectInfo) then
+										return original(...)
+									end
+								end))
+
+								tokenFilter.list[clientRun] = true
+								state.precise = true
+							end
+						end)
+
+						if not hooked then
+							ui.Notify("Smart Mob Dodge", "Failed to hook function:\n" .. tostring(hookError))
+						end
+					end
+				end, "rbc", "smartdodge", {
+					Tooltip = "Dự đoán hướng đi của mob, né đạn Mechsquito/Mega Mechsquito,\ntự chạy ra khi mob hoặc đạn lại gần. Tắt để dùng cách né cũ.",
 				})
 				rbcFolder.AddSwitch("Prioritize Mobs On Rounds", nil, "rbc", "mobpriority", {
 					Tooltip = "Ở các round được chọn (mặc định 5/10/15/20) ưu tiên\nvào field đánh quái trước khi làm quest pollen.\nStack precision nhặt ngay tại field đang đánh quái\n(cần bật Farm Precise Mark ở tab Autofarm).",
@@ -68395,6 +68615,9 @@ more accurate dodging]],
 
 				Webhook.Toggle(true)
 				webhookFolder.AddSwitch("Send Balloon Pollen", nil, "webhook", "balloon")
+				webhookFolder.AddSwitch("Custom Webhook Avatar", nil, "webhook", "avatar", {
+					Tooltip = "Tự đặt ảnh avatar cho webhook (ảnh nhúng sẵn trong script).\nCần webhook URL hợp lệ, chỉ đặt 1 lần mỗi phiên.",
+				})
 				webhookFolder.AddSwitch("Honey Image", nil, "webhook", "honeyimage", {
 					Tooltip = "Gửi kèm ảnh Honey/Pollen (giống thanh HUD) trong Honey Update.\nẢnh tự vẽ trong script, không cần server Atlas.",
 				})
