@@ -549,6 +549,9 @@ local cfg = {
 		mobpriority = true,
 		mobrounds = false,
 		huntmax = 150,
+		tweengold = true,
+		showgoldfield = true,
+		showfieldlog = true,
 		goofieldenabled = true,
 		goofields = { Red = false, Blue = false, White = false },
 		cogupgrades = true,
@@ -61649,6 +61652,7 @@ do
 				local now = os.clock()
 				setField(cogField.Name)
 				reportStatus(3)
+				rbc.Note(cogField.Name, cogType == "goldcogs" and "Gold Cogmower" or "Cogmower")
 
 				while true do
 					if os.clock() - now < (cogType == "goldcogs" and 6 or 1) then
@@ -61662,6 +61666,10 @@ do
 							if cogField.Name ~= "Mountain Top Field" or not tracked.mondo then
 								local farmOptions = {}
 								goToField()
+
+								if cogType == "goldcogs" and goldcogs then
+									rbc.TweenToMob(goldcogs.Position)
+								end
 
 								if cfg.combat.avoidmobs then
 									getAggroMobs()
@@ -61870,6 +61878,7 @@ do
 
 			logger.log("Maintaining 10x Precision")
 			setField("Rose Field")
+			rbc.Note("Rose Field", "Precision")
 			local now = os.clock()
 
 			while os.clock() - now < 90 and not rbc.PrecisionGood(0.5) do
@@ -62148,6 +62157,67 @@ do
 
 			return list
 		end,
+		-- ghi lại field đang ở + lịch sử field của từng round để hiện trong UI
+		Note = function(field, activity)
+			if _G.KietRbcField == field and _G.KietRbcActivity == activity then
+				return
+			end
+
+			local round = nil
+
+			pcall(function()
+				round = tonumber(string.match(rbc.challenge.MainFrame.RoundLabel.Text, "%d+"))
+			end)
+
+			round = round or _G.KietRbcRound
+			_G.KietRbcField = field
+			_G.KietRbcActivity = activity
+			_G.KietRbcRound = round
+
+			if not round or cfg.rbc.showfieldlog == false then
+				return
+			end
+
+			-- round nhỏ hơn lần trước = lượt RBC mới, xóa lịch sử cũ
+			if _G.KietRbcLastRound and round < _G.KietRbcLastRound then
+				_G.KietRbcFieldLog = {}
+			end
+
+			_G.KietRbcLastRound = round
+
+			if type(_G.KietRbcFieldLog) ~= "table" then
+				_G.KietRbcFieldLog = {}
+			end
+
+			local list = _G.KietRbcFieldLog[round]
+
+			if not list then
+				list = {}
+				_G.KietRbcFieldLog[round] = list
+			end
+
+			local entry = activity and (field .. " (" .. activity .. ")") or field
+
+			if list[#list] ~= entry and #list < 8 then
+				table.insert(list, entry)
+			end
+		end,
+		-- tween tới gần Gold Cogmower (cách ~22 stud) khi đang đứng xa, thay vì đi bộ
+		TweenToMob = function(pos)
+			if cfg.rbc.tweengold == false then
+				return
+			end
+
+			local rootPos = getRootPart().Position
+			local flat = Vector3.new(pos.X - rootPos.X, 0, pos.Z - rootPos.Z)
+
+			if flat.Magnitude < 40 then
+				return
+			end
+
+			local dir = flat.Unit
+			tweenTo(Vector3.new(pos.X - dir.X * 22, pos.Y + 4, pos.Z - dir.Z * 22), true, true)
+		end,
 		HuntMobs = function(round)
 			local budget = cfg.rbc.huntmax or 150
 
@@ -62196,7 +62266,12 @@ do
 
 				setField(fieldName)
 				reportStatus(3)
+				rbc.Note(fieldName, target.w == 1 and "Gold Cogmower" or "Đánh quái")
 				goToField()
+
+				if target.w == 1 then
+					rbc.TweenToMob(target.pos)
+				end
 
 				if cfg.combat.avoidmobs then
 					getAggroMobs()
@@ -63171,6 +63246,13 @@ do
 
 								reportStatus(1, v140.Field)
 								setField(v140.Field)
+								_G.KietRbcRound = currentRound
+								rbc.Note(v140.Field, gooField and "Quest goo" or nil)
+
+								if rbc.lastfield ~= v140.Field then
+									rbc.lastfield = v140.Field
+									logger.log("RBC: Round", currentRound, "-> field", v140.Field)
+								end
 								goToField()
 
 								if not (v140.Field ~= "Mountain Top Field" or not tracked.mondo) then
@@ -68030,6 +68112,140 @@ which bees and get all 3 targets if
 				rbcFolder.AddSwitch("Reroll Bees For Digital", nil, "rbc", "rerollbees")
 				rbcFolder.AddSlider("Maximum Rerolls", nil, 0, 5, "rbc", "rerollbeesmax", { Left = true })
 				rbcFolder.AddSwitch("Kill Gold Cogmowers", nil, "rbc", "goldcogmowers")
+				rbcFolder.AddSwitch("Tween To Gold Cogmower", nil, "rbc", "tweengold", {
+					Tooltip = "Gold Cogmower ở xa (trên 40 stud) thì tween tới gần\nthay vì đi bộ để đánh kịp.",
+				})
+
+				rbcFolder.AddSwitch("Hiện Field Gold Cogmower", nil, "rbc", "showgoldfield", {
+					Tooltip = "Hiện Gold Cogmower và Cogmower đang ở field nào,\nkèm khoảng cách tới Gold Cogmower gần nhất.",
+				})
+
+				do
+					local goldFieldLabel = rbcFolder.AddLabel("Gold Cogmower: -")
+					local cogFieldLabel = rbcFolder.AddLabel("Cogmower: -")
+
+					task.spawn(function()
+						while task.wait(1) do
+							if not cfg then
+								break
+							end
+
+							pcall(function()
+								local goldText, cogText = "Gold Cogmower: (đã tắt)", "Cogmower: (đã tắt)"
+
+								if cfg.rbc.showgoldfield ~= false then
+									local rootPos = getRootPart().Position
+									local gold, cogs = {}, {}
+									local nearest
+
+									for _, child in ipairs(workspace:GetChildren()) do
+										local isGold = child.Name == "Gold Cogmower"
+
+										if isGold or child.Name == "Cogmower" then
+											local body = child:FindFirstChild("Body")
+											local pos = body and body.Position or (child:IsA("Model") and child:GetPivot().Position)
+
+											if pos then
+												local zone = getFieldAt(pos)
+												local name = zone and zone.Name or "ngoài field"
+												local bucket = isGold and gold or cogs
+												bucket[name] = (bucket[name] or 0) + 1
+
+												if isGold then
+													local dist = (pos - rootPos).Magnitude
+													nearest = nearest and math.min(nearest, dist) or dist
+												end
+											end
+										end
+									end
+
+									local function summarize(bucket)
+										local parts = {}
+
+										for name, count in pairs(bucket) do
+											table.insert(parts, count > 1 and (name .. " x" .. count) or name)
+										end
+
+										table.sort(parts)
+
+										return #parts > 0 and table.concat(parts, ", ") or nil
+									end
+
+									local goldSummary = summarize(gold)
+									goldText = "Gold Cogmower: " .. (goldSummary and (goldSummary .. " · cách " .. math.floor(nearest) .. " stud") or "không có")
+									cogText = "Cogmower: " .. (summarize(cogs) or "không có")
+								end
+
+								if goldFieldLabel.Text ~= goldText then
+									goldFieldLabel.Text = goldText
+								end
+
+								if cogFieldLabel.Text ~= cogText then
+									cogFieldLabel.Text = cogText
+								end
+							end)
+						end
+					end)
+				end
+
+				rbcFolder.AddButton("Bay tới Gold Cogmower", function()
+					task.spawn(function()
+						local ok, err = pcall(function()
+							local rootPos = getRootPart().Position
+							local bestPos, bestDist
+
+							for _, child in ipairs(workspace:GetChildren()) do
+								if child.Name == "Gold Cogmower" then
+									local body = child:FindFirstChild("Body")
+									local pos = body and body.Position or (child:IsA("Model") and child:GetPivot().Position) or (child:IsA("BasePart") and child.Position)
+
+									if pos then
+										local dist = (pos - rootPos).Magnitude
+
+										if not bestDist or dist < bestDist then
+											bestPos, bestDist = pos, dist
+										end
+									end
+								end
+							end
+
+							if not bestPos then
+								ui.Notify("Tween", "Không thấy Gold Cogmower nào")
+								return
+							end
+
+							local goldZone = getFieldAt(bestPos)
+							ui.Notify("Tween", "Bay tới Gold Cogmower ở " .. (goldZone and goldZone.Name or "ngoài field"))
+
+							local flat = Vector3.new(bestPos.X - rootPos.X, 0, bestPos.Z - rootPos.Z)
+							local dir = flat.Magnitude > 1 and flat.Unit or Vector3.new(0, 0, 1)
+							tweenTo(Vector3.new(bestPos.X - dir.X * 22, bestPos.Y + 4, bestPos.Z - dir.Z * 22), true, true)
+						end)
+
+						if not ok and err ~= "return" then
+							ui.Notify("Tween", "Lỗi: " .. tostring(err))
+						end
+					end)
+				end)
+
+				rbcFolder.AddButton("Bay tới field hiện tại", function()
+					task.spawn(function()
+						local ok, err = pcall(function()
+							local zone = _G.KietRbcField and workspace.FlowerZones:FindFirstChild(_G.KietRbcField)
+
+							if not zone then
+								ui.Notify("Tween", "Chưa có field hiện tại (cần đang chạy RBC)")
+								return
+							end
+
+							tweenTo(zone.Position + Vector3.new(0, 9, 0), nil, true)
+						end)
+
+						if not ok and err ~= "return" then
+							ui.Notify("Tween", "Lỗi: " .. tostring(err))
+						end
+					end)
+				end)
 
 				rbcFolder.AddSwitch("Smart Mob Dodge", function(n)
 					if n and isfunctionhooked and hookfunction and newcclosure then
@@ -68167,7 +68383,8 @@ more accurate dodging]],
 
 						return copy
 					end
-					local roundInfoLabel, roundSummaryLabel, roundCurrentLabel
+					local roundInfoLabel, roundSummaryLabel, roundCurrentLabel, roundFieldLabel
+					local roundFieldRows = {}
 
 					for i = 1, MAX_RBC_ROUND do
 						table.insert(roundOptions, tostring(i))
@@ -68342,6 +68559,19 @@ more accurate dodging]],
 					roundInfoLabel = rbcRoundBeeFolder.AddLabel("")
 					roundSummaryLabel = rbcRoundBeeFolder.AddLabel("")
 					roundCurrentLabel = rbcRoundBeeFolder.AddLabel("Round hiện tại: -")
+					roundFieldLabel = rbcRoundBeeFolder.AddLabel("Field hiện tại: -")
+
+					do
+						local rbcFieldLogFolder = controls.rbc.AddFolder("Field Theo Round", true)
+
+						rbcFieldLogFolder.AddSwitch("Bật Field Theo Round", nil, "rbc", "showfieldlog", {
+							Tooltip = "Bật/tắt dòng Field hiện tại và bảng field của 25 round.\nTắt thì không ghi lịch sử nữa, nút Bay tới field hiện tại vẫn dùng được.",
+						})
+
+						for r = 1, 25 do
+							roundFieldRows[r] = rbcFieldLogFolder.AddLabel("Round " .. r .. ": -")
+						end
+					end
 
 					refreshHiveBees()
 					refreshRoundView()
@@ -68409,6 +68639,35 @@ more accurate dodging]],
 								end
 
 								roundCurrentLabel.Text = text
+
+								local logOn = cfg.rbc.showfieldlog ~= false
+								local fieldText = logOn and "Field hiện tại: -" or "Field hiện tại: (đã tắt)"
+
+								if logOn and challenge.Visible and challenge.Position.X.Scale < 0.9 and _G.KietRbcField then
+									fieldText = "Field hiện tại: " .. tostring(_G.KietRbcField)
+
+									if _G.KietRbcRound then
+										fieldText ..= " · Round " .. tostring(_G.KietRbcRound) .. "/25"
+									end
+
+									if _G.KietRbcActivity then
+										fieldText ..= " · " .. tostring(_G.KietRbcActivity)
+									end
+								end
+
+								roundFieldLabel.Text = fieldText
+
+								local rbcActive = challenge.Visible and challenge.Position.X.Scale < 0.9
+								local fieldLog = _G.KietRbcFieldLog
+
+								for r = 1, 25 do
+									local list = type(fieldLog) == "table" and fieldLog[r]
+									local rowText = (rbcActive and _G.KietRbcRound == r and "▶ " or "") .. "Round " .. r .. ": " .. (not logOn and "(đã tắt)" or ((list and #list > 0) and table.concat(list, " → ") or "-"))
+
+									if roundFieldRows[r] and roundFieldRows[r].Text ~= rowText then
+										roundFieldRows[r].Text = rowText
+									end
+								end
 							end)
 						end
 					end)
