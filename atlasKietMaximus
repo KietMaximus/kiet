@@ -65798,6 +65798,162 @@ do
 			task.wait(0.25)
 			error("return", 0)
 		end,
+		-- Buys the next hive slot at the Mountain Top Shop, the only place that sells them
+		BuySlot = function(progression, slotPackage, amount, boughtSlots, playerData)
+			local number = 26 + boughtSlots
+			local honey = localPlayer.CoreStats.Honey
+			local honeyBefore = nil
+			local report = {}
+
+			local function unlockedCells()
+				local count = 0
+
+				pcall(function()
+					for x = 1, 5 do
+						for y = 1, 10 do
+							local cell = state.hive.Cells:FindFirstChild("C" .. x .. "," .. y)
+
+							if cell and cell:FindFirstChild("CellLocked") and not cell.CellLocked.Value then
+								count += 1
+							end
+						end
+					end
+				end)
+
+				return count
+			end
+
+			local cellsBefore = unlockedCells()
+
+			-- the answer of the game can be late or empty: look at what we own instead
+			local function isBought(seconds)
+				local deadline = os.clock() + seconds
+
+				repeat
+					task.wait(0.5)
+
+					if cellsBefore >= 25 and unlockedCells() > cellsBefore then
+						return true
+					end
+
+					local ok, count = pcall(function()
+						gameApi:CacheUpdate()
+						return gameApi:Cache().Totals.Purchases.HiveSlots
+					end)
+
+					if ok and (tonumber(count) or 0) > boughtSlots then
+						return true
+					end
+				until os.clock() >= deadline
+
+				return false
+			end
+
+			local function describe(...)
+				local parts = {}
+
+				for i = 1, select("#", ...) do
+					local value = select(i, ...)
+					local ok, json = false, nil
+
+					if type(value) == "table" then
+						ok, json = pcall(HttpService.JSONEncode, HttpService, value)
+					end
+
+					table.insert(parts, string.sub(ok and json or tostring(value), 1, 100))
+				end
+
+				return #parts > 0 and table.concat(parts, ", ") or "nothing"
+			end
+
+			-- every failure in a row makes the next try wait longer: it is a long walk
+			local function failed(text)
+				progression.slotFails = (progression.slotFails or 0) + 1
+				local wait = ({ 60, 300 })[progression.slotFails] or 900
+				progression.slotWait = os.clock() + wait
+				logger.warn("Hive slot: " .. text .. ", trying again in " .. wait / 60 .. " min")
+			end
+
+			logger.log("Purchasing hive slot #" .. number .. " (" .. formatNumber(amount) .. " honey)")
+
+			if not pcall(goTo, locations.Mountaintop, "Mountaintop") then
+				failed("could not reach the Mountain Top Shop")
+				error("return", 0)
+			end
+
+			task.wait(0.5)
+			local item, itemPosition = nil, nil
+			local names = {}
+
+			pcall(function()
+				for _, child in ipairs(workspace.Shops.Mountaintop.Items:GetChildren()) do
+					table.insert(names, child.Name)
+
+					if string.find(string.lower(child.Name), "slot", 1, true) then
+						item = child
+					end
+				end
+
+				local part = item and (item:IsA("BasePart") and item or item:FindFirstChildWhichIsA("BasePart", true))
+				itemPosition = part and part.Position
+			end)
+
+			local packages = { slotPackage }
+
+			if item then
+				table.insert(packages, { Category = slotPackage.Category, Type = item.Name, Amount = 1 })
+			end
+
+			honeyBefore = honey.Value
+
+			for round = 1, 2 do
+				if round == 2 then
+					-- some shops only sell to somebody who stands right at the item
+					if not itemPosition or distanceTo(itemPosition, true) < 5 then
+						break
+					end
+
+					pcall(walkTo, itemPosition, 5, 4)
+				end
+
+				for i, package in ipairs(packages) do
+					local answer = table.pack(pcall(function()
+						return gameApi:Event("ItemPackageEvent", "Purchase", package)
+					end))
+
+					-- paid already: never ask a second time, only wait longer for the slot
+					local bought = isBought(3)
+
+					if not bought and honeyBefore - honey.Value > amount * 0.5 then
+						if not isBought(10) then
+							progression.slotWait = os.clock() + 60
+							logger.warn("Hive slot: paid for slot #" .. number .. " but it does not show up yet, looking again in 1 min")
+							return false
+						end
+
+						bought = true
+					end
+
+					if bought then
+						logger.log("Bought hive slot, total slots now " .. number)
+						progression.time = nil
+						progression.slotWait = nil
+						progression.slotFails = nil
+						return true
+					end
+
+					table.insert(report, "try " .. round .. "." .. i .. " answered " .. describe(table.unpack(answer, 2, answer.n)))
+				end
+			end
+
+			failed("the shop did not sell slot #" .. number)
+
+			local canPurchase = table.pack(pcall(secureCall, gameApi.ItemPackages.CanPurchase, slotPackage, playerData))
+			logger.warn("Hive slot: " .. table.concat(report, "; "))
+			logger.warn("Hive slot: CanPurchase " .. describe(table.unpack(canPurchase, 2, canPurchase.n)) .. "; open cells " .. cellsBefore .. "; bees " .. tostring(state.bees) .. "; item " .. (item and item.Name .. " " .. (itemPosition and math.floor(distanceTo(itemPosition, true)) .. " studs away" or "without a position") or "not found"))
+			logger.warn("Hive slot: the shop sells " .. (#names > 0 and table.concat(names, ", ") or "nothing we can see"))
+			return false
+		end,
 		Handle = function(progression)
 			if progression.time then
 				local time = progression.time
@@ -65830,10 +65986,7 @@ do
 				end
 			end
 
-			-- FIX v2: buying hive slots.
-			-- The game only sells a new slot once the hive is full (no unlocked empty cells), same as the original Atlas.
-			-- Checks every cost type (CanBuy), reads the server's reason, waits up to 5s for confirmation,
-			-- and waits 60s before retrying after a failure to avoid spamming.
+			-- Hive slots: only once the hive is full (no unlocked empty cells), same as the original Atlas
 			local boughtSlots = math.floor(playerData.Totals.Purchases.HiveSlots or 0)
 			if state.bees >= 25 and boughtSlots < 25 then
 				local slotPackage = { Category = "HiveSlot", Amount = 1 }
@@ -65892,51 +66045,8 @@ do
 					end
 
 					if canBuy and amount <= localPlayer.CoreStats.Honey.Value then
-						local function slotCount()
-							gameApi:CacheUpdate()
-							local fresh = gameApi:Cache()
-							return math.floor(fresh and fresh.Totals and fresh.Totals.Purchases and fresh.Totals.Purchases.HiveSlots or 0)
-						end
-
-						local spots = {
-							{ locations.Mountaintop, "Mountaintop" },
-							{ localPlayer.SpawnPos.Value.Position, "Hive" },
-						}
-						local reasons = {}
-
-						for _, spot in ipairs(spots) do
-							logger.log("Purchasing hive slot #" .. (26 + boughtSlots) .. " at " .. spot[2] .. " (" .. formatNumber(amount) .. " honey)")
-							goTo(spot[1], spot[2])
-							task.wait(0.5)
-							local okEvent, result = pcall(function()
-								return gameApi:Event("ItemPackageEvent", "Purchase", slotPackage)
-							end)
-							local deadline = os.clock() + 5
-
-							repeat
-								task.wait(0.25)
-
-								if slotCount() > boughtSlots then
-									logger.log("Bought hive slot, total slots now " .. (26 + boughtSlots))
-									progression.time = nil
-									progression.slotWait = nil
-									return
-								end
-							until os.clock() >= deadline
-
-							local reason = not okEvent and tostring(result) or (result ~= nil and tostring(result)) or "no response from server"
-
-							if type(result) == "table" then
-								local okJson, json = pcall(HttpService.JSONEncode, HttpService, result)
-								reason = okJson and json or reason
-							end
-
-							table.insert(reasons, spot[2] .. ": " .. string.sub(reason, 1, 80))
-						end
-
-						progression.slotWait = os.clock() + 60
-						logger.warn("Could not buy hive slot, retrying in 60s")
-						logger.warn("Reason: " .. table.concat(reasons, " | "))
+						progression:BuySlot(slotPackage, amount, boughtSlots, playerData)
+						return
 					end
 				end
 			elseif state.bees >= 25 and controls["Hive Slot"] then
