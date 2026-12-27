@@ -1,11 +1,59 @@
 -- made by retarded chris
 -- edited by sexy nahrello 
+-- KIET_SCRIPT_MARKER_7f3a (older versions look for this to find the file)
 
+-- the whole script is one function, so Load Config can start this same version again without a download
+local startAtlas
 
-if _G.loading then return end
-_G.loading = true
-if not getthreadidentity or getthreadidentity()<8 then return(cloneref and cloneref(game:GetService("StarterGui")) or game:GetService("StarterGui")):SetCore("SendNotification",{Title="Warning",Text="Your executor is not supported.",Duration=10})end
+local function runAtlas(thisCopy)
 
+-- a thread can start with fewer rights than the executor is able to give (autoexec, or while another copy is
+-- running): ask for them, and only give up when it really does not work
+do
+	local function check()
+		for _, needed in ipairs({
+			{ "getthreadidentity", getthreadidentity },
+			{ "setthreadidentity", setthreadidentity },
+			{ "newcclosure", newcclosure },
+			{ "getconnections", getconnections },
+			{ "isfunctionhooked", isfunctionhooked },
+			{ "debug.getupvalue", debug.getupvalue },
+			{ "readfile", readfile },
+			{ "writefile", writefile },
+			{ "isfile", isfile },
+		}) do
+			if type(needed[2]) ~= "function" then
+				return needed[1] .. " is missing"
+			end
+		end
+
+		if (tonumber(getthreadidentity()) or 0) < 8 then
+			pcall(setthreadidentity, 8)
+		end
+
+		local identity = tonumber(getthreadidentity()) or 0
+
+		-- what counts is that we can show our window
+		if identity < 8 and not pcall(function()
+			return #(gethui and gethui() or game:GetService("CoreGui")):GetChildren()
+		end) then
+			return "thread identity is " .. identity
+		end
+	end
+
+	local started = os.clock()
+	local problem = check()
+
+	while problem and os.clock() - started < 5 do
+		task.wait(0.25)
+		problem = check()
+	end
+
+	if problem then
+		thisCopy.tell("Your executor is not supported: " .. problem)
+		return
+	end
+end
 
 while not game:IsLoaded() do
 	task.wait()
@@ -28,6 +76,43 @@ local Lighting = getService("Lighting")
 
 while not localPlayer.PlayerGui:FindFirstChild("LoadingScreenGui") or localPlayer.PlayerGui.LoadingScreenGui.LoadingMessage.Visible do
 	RunService.Heartbeat:Wait()
+end
+
+-- another copy can be loading too (autoexec, rejoin, a second click on execute)
+do
+	local text = tostring(thisCopy.build)
+	thisCopy.name = string.sub(text, 5, 6) .. "/" .. string.sub(text, 3, 4) .. " #" .. tonumber(string.sub(text, 7, 8))
+	local started = os.clock()
+	local told = false
+
+	while _G.loading do
+		-- copies from before this check only set it to true
+		local other = type(_G.loading) == "table" and _G.loading or nil
+
+		if other and other.done and other.build <= thisCopy.build then
+			break
+		elseif other and other.build >= thisCopy.build and (other.done or os.clock() - other.time < 90) then
+			if other.build > thisCopy.build then
+				thisCopy.tell("The newer version " .. tostring(other.name) .. " is running, " .. thisCopy.name .. " was not started.")
+			end
+
+			return
+		elseif os.clock() - started > 45 then
+			-- it got stuck
+			break
+		end
+
+		if not told and os.clock() - started > 2 then
+			told = true
+
+			thisCopy.tell("An older copy is loading, version " .. thisCopy.name .. " replaces it in a moment.")
+		end
+
+		task.wait(0.25)
+	end
+
+	thisCopy.time = os.clock()
+	_G.loading = thisCopy
 end
 
 local function getUrl(fileName, v5)
@@ -739,6 +824,20 @@ local planterInfo = {
 	satisfying = { "Pumpkin Patch", "Pineapple Patch", "Sunflower Field" },
 	motivating = { "Rose Field", "Spider Field", "Stump Field", "Mushroom Field" },
 	timers = {},
+	-- quests that count any token have no Tag at all
+	isTokenTask = function(questTask)
+		if questTask.Type ~= "Collect Tokens" then
+			return false
+		end
+
+		for _, tag in pairs(type(questTask.Tag) == "table" and questTask.Tag or { questTask.Tag }) do
+			if type(tag) == "string" and string.find(tag, "Planter", 1, true) then
+				return true
+			end
+		end
+
+		return false
+	end,
 	planters = {
 		["Plastic Planter"] = {
 			GrowthFields = {},
@@ -1181,13 +1280,20 @@ gameApi.Setup = function(api)
 	api.Shops = require(activatables.Shops).ButtonEffect
 	api.Toys = require(activatables.Toys).ButtonEffect
 	api.ToysText = require(activatables.Toys).ButtonText
-	secureCall(api.LocalCollect)
+
+	-- once is enough when the rest has to be tried again
+	if not api.collected then
+		secureCall(api.LocalCollect)
+		api.collected = true
+	end
 
 	if type(debug.getupvalue(api.LocalPlanters, 1)) ~= "table" then
 		error("debug.getupvalue failed")
 	end
 
-	if not getconnections(gameGui.Dialog.ButtonOverlay.MouseButton1Click)[1].Function then
+	local dialogConnection = getconnections(gameGui.Dialog.ButtonOverlay.MouseButton1Click)[1]
+
+	if not dialogConnection or not dialogConnection.Function then
 		error("getconnections failed")
 	end
 end
@@ -1341,7 +1447,8 @@ local mergeTable
 mergeTable = function(target, source)
 	for k, value in pairs(target) do
 		if type(value) ~= "table" or type(source[k]) ~= "table" then
-			if source[k] ~= nil then
+			-- saved by another version that had something else here: a group of settings stays a group
+			if source[k] ~= nil and type(value) ~= "table" then
 				target[k] = source[k]
 			end
 		elseif next(source[k]) ~= nil then
@@ -7626,7 +7733,15 @@ do
 	-- and jumping from that
 	climb = { missed = {}, failed = {} }
 
-	climb.scan = function(from, to, pad, step)
+	-- the search is heavy: only take a small part of every frame, or the whole game freezes
+	climb.breathe = function()
+		if os.clock() - (climb.resumed or 0) > 0.008 then
+			RunService.Heartbeat:Wait()
+			climb.resumed = os.clock()
+		end
+	end
+
+	climb.scan = function(from, to, pad, step, deadline)
 		step = step or 2
 		local excluded = {}
 
@@ -7650,7 +7765,18 @@ do
 		everything.FilterType = Enum.RaycastFilterType.Exclude
 		everything.FilterDescendantsInstances = excluded
 
-		local function isLava(part)
+		-- only the part and the model right around it: a whole area may be called "Lava Obby"
+		local areas = {}
+
+		local function isArea(model)
+			if areas[model] == nil then
+				areas[model] = model:IsA("Folder") or not model:IsA("Model") or #model:GetChildren() > 15
+			end
+
+			return areas[model]
+		end
+
+		local function findLava(part)
 			while part and part ~= workspace do
 				local name = string.lower(part.Name)
 
@@ -7659,8 +7785,8 @@ do
 				end
 
 				part = part.Parent
-				-- only the part and the model right around it: a whole area may be called "Lava Obby"
-				if part and (part:IsA("Folder") or not part:IsA("Model") or #part:GetChildren() > 15) then
+
+				if part and isArea(part) then
 					return false
 				end
 			end
@@ -7668,14 +7794,30 @@ do
 			return false
 		end
 
+		-- the same parts get hit thousands of times
+		local lavaParts = {}
+
+		local function isLava(part)
+			if lavaParts[part] == nil then
+				lavaParts[part] = findLava(part)
+			end
+
+			return lavaParts[part]
+		end
+
 		local top = math.max(from.Y, to.Y) + 40
 		local bottom = math.min(from.Y, to.Y) - 30
 		local minX, maxX = math.floor((math.min(from.X, to.X) - 20) / step), math.ceil((math.max(from.X, to.X) + 20) / step)
 		local minZ, maxZ = math.floor((math.min(from.Z, to.Z) - pad) / step), math.ceil((math.max(from.Z, to.Z) + pad) / step)
-		local map = { params = params, columns = {}, count = 0, dead = {}, step = step }
+		local map = { params = params, columns = {}, count = 0, dead = {}, step = step, deadline = deadline }
 
 		for x = minX, maxX do
+			if deadline and os.clock() > deadline then
+				break
+			end
+
 			for z = minZ, maxZ do
+				climb.breathe()
 				local above = nil
 				local y = top
 				local lava = nil
@@ -7720,10 +7862,6 @@ do
 						break
 					end
 				end
-			end
-
-			if x % 6 == 0 then
-				RunService.Heartbeat:Wait()
 			end
 		end
 
@@ -7873,7 +8011,6 @@ do
 
 		local costs, cameFrom, done = { [start.id] = 0 }, {}, {}
 		local reached = nil
-		local expanded = 0
 		push(estimate(start), start, 0)
 
 		local function visit(cell, other, cost, jump)
@@ -7885,6 +8022,12 @@ do
 		end
 
 		while heap[1] do
+			climb.breathe()
+
+			if map.deadline and os.clock() > map.deadline then
+				return
+			end
+
 			local entry = pop()
 			local cell = entry[2]
 			local cost = entry[3]
@@ -7910,6 +8053,8 @@ do
 					local range = math.floor(math.min(humanoid.WalkSpeed * 0.95 * 2 * jumpSpeed / gravity + 0.5, longest) / step)
 
 					for dx = -range, range do
+						climb.breathe()
+
 						for dz = -range, range do
 							for _, other in ipairs(columns[(cell.x + dx) * 10000 + cell.z + dz] or {}) do
 								local b = other.Position
@@ -7931,12 +8076,6 @@ do
 							end
 						end
 					end
-				end
-
-				expanded += 1
-
-				if expanded % 60 == 0 then
-					RunService.Heartbeat:Wait()
 				end
 			end
 		end
@@ -8037,13 +8176,18 @@ do
 		return closest
 	end
 
-	-- walks to a spot the saved paths don't reach. Returns true when we got there
-	climb.to = function(goal, radius, rise, travel)
-		local key = string.format("%d %d %d %d", goal.X, goal.Y, goal.Z, radius)
+	-- walks to a spot the saved paths don't reach. Returns true when we got there.
+	-- seconds: how long to look for a way at most
+	climb.to = function(goal, radius, rise, travel, seconds)
+		local key = string.format("%d %d %d", goal.X, goal.Y, goal.Z)
+		local failed = climb.failed[key]
 
-		if (climb.failed[key] or 0) > os.clock() then
+		-- when we can't even get near it, there is no use in trying to get closer
+		if failed and failed.time > os.clock() and radius <= failed.radius and rise <= failed.rise then
 			return false
 		end
+
+		local deadline = seconds and os.clock() + seconds
 
 		local searches = { { from = goal - Vector3.new(50, 0, 0), to = goal + Vector3.new(50, 0, 0), pad = 70, starts = {} } }
 		local rootPos = getRootPart().Position
@@ -8097,7 +8241,11 @@ do
 			local map = nil
 
 			for _, start in ipairs(search.starts) do
-				map = map or climb.scan(search.from, search.to, search.pad, i > #searches and 1 or 2)
+				if deadline and os.clock() > deadline then
+					break
+				end
+
+				map = map or climb.scan(search.from, search.to, search.pad, i > #searches and 1 or 2, deadline)
 				local feet = start.spot - Vector3.new(0, 3, 0)
 
 				if climb.plan(map, feet, goal, radius, rise) then
@@ -8112,6 +8260,7 @@ do
 
 						waitForLanding()
 						feet = getRootPart().Position - Vector3.new(0, 3, 0)
+						map.deadline = seconds and os.clock() + seconds
 						local path = climb.plan(map, feet, goal, radius, rise)
 
 						if not path then
@@ -8131,7 +8280,7 @@ do
 		end
 
 		logger.warn(string.format("No way on foot to %d, %d, %d", goal.X, goal.Y, goal.Z))
-		climb.failed[key] = os.clock() + 600
+		climb.failed[key] = { time = os.clock() + 600, radius = radius, rise = rise }
 		return false
 	end
 
@@ -54578,7 +54727,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 											local questTask = quest.Tasks[k]
 											local entry = {}
 
-											if not (questTask.Type ~= "Collect Tokens" or not string.find(questTask.Tag, "Planter")) then
+											if planterInfo.isTokenTask(questTask) then
 												entry.Type = "Planter Tokens"
 											elseif questTask.Type ~= "Collect Items" or questTask.Source ~= "Planter" then
 												if questTask.Type == "Collect Nectar" then
@@ -54822,7 +54971,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 												local questTask = quest.Tasks[k]
 												local entry = {}
 
-												if not (questTask.Type ~= "Collect Tokens" or not string.find(questTask.Tag, "Planter")) then
+												if planterInfo.isTokenTask(questTask) then
 													entry.Type = "Planter Tokens"
 												elseif questTask.Type ~= "Collect Items" or questTask.Source ~= "Planter" then
 													if questTask.Type == "Collect Nectar" then
@@ -57177,6 +57326,81 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 		end
 
+		-- walks to the closest hidden sticker and clicks it, one at a time
+		local function collectHiddenSticker()
+			if type(fireclickdetector) ~= "function" then
+				controls["Hidden Stickers"].Set(false)
+				ui.Notify("Auto Collect Hidden Stickers", "Your exploit does not support clicking stickers")
+				return
+			end
+
+			-- could not get to the last one: farm a bit before walking to the next one
+			if (toyUse.time.hiddensticker or 0) > os.clock() then
+				return
+			end
+
+			for sticker in pairs(tracked.stickers) do
+				if not sticker.Parent then
+					tracked.stickers[sticker] = nil
+				end
+			end
+
+			local folder = workspace:FindFirstChild("HiddenStickers")
+			local closest = nil
+
+			for _, sticker in ipairs(folder and folder:GetChildren() or {}) do
+				local detector = sticker:FindFirstChildWhichIsA("ClickDetector", true)
+				local part = sticker:IsA("BasePart") and sticker or sticker:FindFirstChildWhichIsA("BasePart", true)
+
+				if detector and part and detector.MaxActivationDistance > 0 and (tracked.stickers[sticker] or 0) < os.clock() and (part.Position - Vector3.new(96, 30, 595)).Magnitude >= 300 then
+					local distance = distanceTo(part.Position)
+
+					if not closest or distance < closest.distance then
+						closest = { distance = distance, sticker = sticker, detector = detector, position = part.Position }
+					end
+				end
+			end
+
+			if not closest then
+				return
+			end
+
+			local spot = closest.position
+			logger.log(string.format("Collecting hidden sticker at %d, %d, %d", spot.X, spot.Y, spot.Z))
+			tracked.stickers[closest.sticker] = os.clock() + 600
+
+			-- walk as close as it takes to click it
+			local reach = math.clamp(closest.detector.MaxActivationDistance - 1, 5, 15)
+
+			if distanceTo(spot) > reach and climb.gap(spot) <= reach then
+				pcall(goTo, spot, "Hidden Sticker")
+			end
+
+			if distanceTo(spot) > reach then
+				pcall(climb.to, spot, reach * 0.6, reach * 0.6, goTo, 15)
+			end
+
+			if distanceTo(spot) > reach then
+				toyUse.time.hiddensticker = os.clock() + 30
+				logger.warn("Hidden sticker: could not get close enough, skipping it for 10 min")
+				error("return", 0)
+			end
+
+			local now = os.clock()
+			local ok, message = pcall(fireclickdetector, closest.detector, math.min(distanceTo(spot), 5))
+
+			if not ok then
+				logger.warn("Hidden sticker: could not click it", tostring(message))
+			end
+
+			while closest.sticker.Parent and os.clock() - now < 2 do
+				RunService.Heartbeat:Wait()
+			end
+
+			task.wait(1)
+			error("return", 0)
+		end
+
 		useDispensers = function(v139)
 			local value = localPlayer.CoreStats.Honey.Value
 			local bees = state.bees
@@ -57247,53 +57471,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 
 			if cfg.toys.hiddenstickers then
-				local closestSticker = nil
-
-				for k in pairs(tracked.stickers) do
-					if not ((k.Position - Vector3.new(96, 30, 595)).magnitude < 300) then
-						if k.ClickDetector.MaxActivationDistance > 0 then
-							local distance = distanceTo(k.Position)
-
-							if not closestSticker or distance < closestSticker.d then
-								closestSticker = { d = distance, v = k }
-							end
-						end
-					else
-						tracked.stickers[k] = nil
-					end
-				end
-
-				if closestSticker then
-					local stickerPart = closestSticker.v
-					logger.log("Collecting hidden sticker")
-					local reachedSticker = false
-
-					-- walk as close as it takes to click it
-					local reach = math.clamp(stickerPart.ClickDetector.MaxActivationDistance - 1, 5, 15)
-					pcall(climb.to, stickerPart.Position, reach * 0.6, reach * 0.6, goTo)
-
-					if distanceTo(stickerPart.Position) > reach then
-						pcall(goTo, stickerPart.Position, "Hidden Sticker")
-					end
-
-					reachedSticker = distanceTo(stickerPart.Position) <= reach
-
-					if not reachedSticker then
-						tracked.stickers[stickerPart] = nil
-						error("return", 0)
-					end
-
-					local now = os.clock()
-					fireclickdetector(stickerPart.ClickDetector, math.min(distanceTo(stickerPart.Position), 5))
-
-					while not (not stickerPart.Parent or not (os.clock() - now < 2)) do
-						RunService.Heartbeat:Wait()
-					end
-
-					task.wait(1)
-					tracked.stickers[stickerPart] = nil
-					error("return", 0)
-				end
+				collectHiddenSticker()
 			end
 
 			if bees >= 30 and not (not cfg.memorymatch.night and v139 ~= "Match" or not (not not (value > 5000000) and (Lighting.ClockTime >= 19 or not not (Lighting.ClockTime <= 5)))) then
@@ -61320,7 +61498,7 @@ do
 												v140.Type = "Farm"
 											elseif not (v139.Type ~= "Collect Goo" or not autoquest.goo) then
 												v140.Type = "Goo"
-											elseif not (v139.Type ~= "Defeat Monsters" or not autoquest.ants or not (not not (state.bees >= 15) and string.find(v139.MonsterType, "Ant"))) then
+											elseif not (v139.Type ~= "Defeat Monsters" or not autoquest.ants or not (not not (state.bees >= 15) and string.find(tostring(v139.MonsterType), "Ant"))) then
 												v140.Type = "Ant"
 											elseif not (v139.Type ~= "Defeat Monsters" or not autoquest.mobs) then
 												v140.Type = "Mob"
@@ -61334,7 +61512,7 @@ do
 												v140.Type = "Puffshrooms"
 											elseif not (v139.Type ~= "Donate To Wind Shrine" or not autoquest.windshrine or state.bees ~= 35) then
 												v140.Type = "Donate"
-											elseif not (v139.Type ~= "Use Toy" or not autoquest.toys or not string.find(v139.Toy, "Field Booster") and not string.find(v139.Toy, "Portal")) then
+											elseif not (v139.Type ~= "Use Toy" or not autoquest.toys or not string.find(tostring(v139.Toy), "Field Booster") and not string.find(tostring(v139.Toy), "Portal")) then
 												v140.Type = "Toy"
 											elseif not (v139.Type ~= "Share Jelly Beans" or not autoquest.sharebeans) then
 												v140.Type = "Share"
@@ -68046,6 +68224,11 @@ ScreenGui.Destroying:Connect(function()
 	logger = nil
 	mobileToggleButton = nil
 	_G.atlas = nil
+	thisCopy.closed = true
+
+	if _G.loading == thisCopy then
+		_G.loading = nil
+	end
 end)
 
 connections:Add("robloxmenu", getService("GuiService").MenuOpened:Connect(function()
@@ -68164,6 +68347,7 @@ do
 	end)
 
 	Home.AddHorizontalAlignment()
+	Home.AddLabel("Version: " .. thisCopy.name)
 	Home.AddLabel("Discord: discord.gg/S4KVzTnBQV")
 
 	ui.CopyDiscord = function()
@@ -68182,7 +68366,7 @@ do
 	Home.Toggle(true)
 end
 
-logger.log("Started")
+logger.log("Started, version " .. thisCopy.name)
 
 if not isfolder("atlas") then
 	makefolder("atlas")
@@ -68287,16 +68471,44 @@ do
 	end)
 end
 
-local setupAttempts = 0
+-- right after joining, parts of the game can still be missing: wait for them
+do
+	local started = os.clock()
+	local told = false
 
-while not (not (setupAttempts < 5) or not (not pcall(gameApi.SetupSecureCall) or not pcall(gameApi.Setup, gameApi))) do
-	task.wait(0.1)
-	setupAttempts += 1
-end
+	while true do
+		local ok, message = pcall(function()
+			gameApi.SetupSecureCall()
+			gameApi:Setup()
+			local playerStats = gameApi:Cache()
 
-if setupAttempts == 5 then
-	local StarterGui = getService("StarterGui")
-	return StarterGui:SetCore("SendNotification", { Title = "Warning", Text = "Your executor is not supported.", Duration = 10 })
+			if type(playerStats) ~= "table" or not playerStats.UserId then
+				error("your player data is not there", 0)
+			end
+		end)
+
+		if thisCopy.closed then
+			return
+		elseif ok then
+			break
+		elseif os.clock() - started > 45 then
+			thisCopy.tell("Could not start: " .. tostring(message) .. "\nRun the script again.")
+			ScreenGui:Destroy()
+			return
+		end
+
+		if not told and os.clock() - started > 3 then
+			told = true
+			thisCopy.tell("Waiting for the game to finish loading...")
+			logger.log("Not ready yet:", tostring(message))
+		end
+
+		task.wait(0.5)
+
+		if thisCopy.closed then
+			return
+		end
+	end
 end
 
 do
@@ -68334,7 +68546,16 @@ do
 				cfg.beesmas = {}
 			end
 
-			_G.loading = nil
+			-- an older copy that starts a moment later sees this and stays out
+			thisCopy.done = true
+			_G.loading = thisCopy
+
+			task.delay(60, function()
+				if _G.loading == thisCopy then
+					_G.loading = nil
+				end
+			end)
+
 			claimHive()
 			if not cfg then
 				return
@@ -69824,24 +70045,7 @@ which bees and get all 3 targets if
 					"Gifted Mythic Egg",
 				}, nil, nil, "toys", "printereggs", { Multiple = true })
 
-				Stickers.AddSwitch("Auto Collect Hidden Stickers", function(n)
-					if n and not connections:Get("stickers") then
-						connections:Add("stickers", workspace.HiddenStickers.ChildAdded:Connect(function(G)
-							tracked.stickers[G] = true
-						end))
-
-						connections:Add("stickers2", workspace.HiddenStickers.ChildRemoved:Connect(function(G)
-							tracked.stickers[G] = nil
-						end))
-
-						for G, G in ipairs(workspace.HiddenStickers:GetChildren()) do
-							tracked.stickers[G] = true
-						end
-					elseif not n then
-						connections:Cancel("stickers")
-						connections:Cancel("stickers2")
-					end
-				end, "toys", "hiddenstickers")
+				controls["Hidden Stickers"] = Stickers.AddSwitch("Auto Collect Hidden Stickers", nil, "toys", "hiddenstickers")
 			end
 
 			local Progression = toys.AddFolder("Progression")
@@ -72012,76 +72216,9 @@ more accurate dodging]],
 						writefile("atlas-" .. localPlayer.Name .. ".json", config2 .. ".json")
 						task.wait(0.1)
 
-						-- Reload your own script (KietMaximus), NOT the original one from GitHub
-						local marker = "KIET_SCRIPT_MARKER_7f3a"
-						local chunk, loadError, source = nil, nil, nil
-
-						local function readOwn(path)
-							if type(path) ~= "string" or not isfile(path) then
-								return nil
-							end
-
-							local okRead, content = pcall(readfile, path)
-
-							if okRead and type(content) == "string" and string.find(content, marker, 1, true) then
-								return content
-							end
-						end
-
-						-- prefer your own GitHub link (set _G.KietScriptUrl to change it)
-						local scriptUrl = type(_G.KietScriptUrl) == "string" and _G.KietScriptUrl or "https://raw.githubusercontent.com/KietMaximus/kiet/refs/heads/main/atlasKietMaximus"
-						local okGet, body = pcall(game.HttpGet, game, scriptUrl)
-
-						if okGet and type(body) == "string" and #body > 0 then
-							source = body
-						end
-
-						if not source then
-							for _, path in ipairs({ _G.atlaspath, _G.KietScriptPath, "KietMaximus.lua", "KietMaximus.txt", "atlas/KietMaximus.lua", "atlas/script.lua" }) do
-								source = readOwn(path)
-
-								if source then
-									break
-								end
-							end
-						end
-
-						-- not found in the usual paths: scan workspace for a file with this script's marker
-						if not source and listfiles then
-							for _, folder in ipairs({ "", "atlas" }) do
-								local okList, files = pcall(listfiles, folder)
-
-								if okList and type(files) == "table" then
-									for _, path in ipairs(files) do
-										if string.find(path, "%.lua$") or string.find(path, "%.txt$") then
-											source = readOwn(path)
-
-											if source then
-												break
-											end
-										end
-									end
-								end
-
-								if source then
-									break
-								end
-							end
-						end
-
-						if source then
-							chunk, loadError = loadstring(source)
-						else
-							loadError = "could not download the script from GitHub and KietMaximus.lua was not found in workspace"
-						end
-
-						if not chunk then
-							ui.Notify("Config", "Selected " .. config2 .. ". Could not reload (" .. tostring(loadError) .. "), please run the script again.")
-							return
-						end
-
-						-- spawn on its own thread so it survives the old UI being destroyed
-						task.spawn(chunk)
+						-- start again with the other config. Settings it doesn't have yet keep their default value.
+						-- Runs on its own thread so it survives the old UI being destroyed
+						task.spawn(startAtlas)
 					end
 				end, 86)
 
@@ -73122,3 +73259,44 @@ buffs = nil
 handleAmuletPopup = nil
 nextMoveTime = nil
 collectObject = nil
+
+end
+
+startAtlas = function()
+	-- year, month, day, number of the update that day. Raise it with every update: when several copies
+	-- are started, the one with the highest number stays
+	local thisCopy = { build = 26122603 }
+
+	thisCopy.tell = function(message)
+		warn("Atlas: " .. message)
+
+		-- the game does not accept notifications in its first moments
+		task.spawn(function()
+			for _ = 1, 20 do
+				if pcall(function()
+					game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Atlas", Text = message, Duration = 10 })
+				end) then
+					break
+				end
+
+				task.wait(0.5)
+			end
+		end)
+	end
+
+	local ok, message = xpcall(runAtlas, function(problem)
+		return debug.traceback(tostring(problem), 2)
+	end, thisCopy)
+
+	-- it did not get far enough: the script can be run again right away
+	if _G.loading == thisCopy and not thisCopy.done then
+		_G.loading = nil
+	end
+
+	if not ok and not thisCopy.closed then
+		warn(message)
+		thisCopy.tell("Stopped while starting: " .. string.sub(string.match(message, "^[^\n]*") or message, 1, 150))
+	end
+end
+
+startAtlas()
