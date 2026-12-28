@@ -2,6 +2,13 @@
 -- edited by sexy nahrello 
 -- KIET_SCRIPT_MARKER_7f3a (older versions look for this to find the file)
 
+-- Many loops wait in the middle, and tokens or monsters come and go meanwhile. On some executors pairs() calls next()
+-- for every step, and that stops the whole thread with "invalid key to 'next'" once the table has changed. A loop over
+-- the table itself goes by position: it can't fail like that, and is the same otherwise
+local function pairs(list)
+	return list
+end
+
 -- the whole script is one function, so Load Config can start this same version again without a download
 local startAtlas
 
@@ -186,6 +193,8 @@ local cfg = {
 		comboamount = 0,
 		farmblooms = false,
 		farmpetals = true,
+		keephaste = true,
+		hastestacks = 10,
 		farmbubbles = false,
 		farmcoconuts = true,
 		farmdupedtokens = true,
@@ -423,6 +432,7 @@ local cfg = {
 	},
 	hive = {
 		combocheck = true,
+		comboclaim = true,
 		bee = false,
 		mutas3 = false,
 		feedtype = "Bitterberry",
@@ -743,6 +753,7 @@ local cfg = {
 		stickers = false,
 		beequips = false,
 		questdone2 = true,
+		questprogress = false,
 		disconnect = false,
 		disconnectid = "",
 		graph = false,
@@ -7289,6 +7300,314 @@ local function planterTimeLeft(planter, withName, v67)
 	return planter.name .. ": " .. timeText .. " left" .. " (" .. planter.field .. ")"
 end
 
+-- getting to a place when something is in the way: jump over it, walk around it, take another path
+state.way = { links = {}, starts = {}, ends = {}, odd = {}, lost = {}, walking = 0, side = 1, roam = 0 }
+
+do
+	local way = state.way
+
+	local function solids()
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = { localPlayer.Character }
+		params.RespectCanCollide = true
+		return params
+	end
+
+	-- flat direction and distance
+	local function heading(from, to)
+		local x, z = to.X - from.X, to.Z - from.Z
+		local length = math.sqrt(x * x + z * z)
+
+		if length < 0.1 then
+			return 0, 0, 0
+		end
+
+		return x / length, z / length, length
+	end
+
+	-- whether there is room for us between two spots, anything lower than a step doesn't count
+	local function open(from, to, params)
+		local x, z, length = heading(from, to)
+
+		for _, side in ipairs({ -0.8, 0.8 }) do
+			for _, height in ipairs({ -0.8, 1.2 }) do
+				local origin = Vector3.new(from.X - z * side, from.Y + height, from.Z + x * side)
+
+				if length > 0 and workspace:Raycast(origin, Vector3.new(x * length, 0, z * length), params) then
+					return false
+				end
+			end
+		end
+
+		return true
+	end
+
+	-- ground that isn't far below, and no lava
+	local function firm(spot, params)
+		if not workspace:Raycast(spot, Vector3.new(0, -11, 0), params) then
+			return false
+		end
+
+		local everything = RaycastParams.new()
+		everything.FilterType = Enum.RaycastFilterType.Exclude
+		everything.FilterDescendantsInstances = { localPlayer.Character }
+		local hit = workspace:Raycast(spot, Vector3.new(0, -11, 0), everything)
+		local name = hit and string.lower(hit.Instance.Name) or ""
+		return not string.find(name, "lava", 1, true) and not string.find(name, "kill", 1, true)
+	end
+
+	-- what stops us: "low" can be jumped over, "wall" can't, nil when nothing was found
+	way.ahead = function(target)
+		local params = solids()
+		local humanoid = getHumanoid()
+		local position = getRootPart().Position
+		local x, z, length = heading(position, target)
+		local reach = math.min(length + 1, 4)
+		local gravity = math.max(workspace.Gravity, 1)
+		local jump = (humanoid.UseJumpPower and humanoid.JumpPower ^ 2 / (2 * gravity) or humanoid.JumpHeight) - 0.3
+
+		local function hits(heights)
+			for _, height in ipairs(heights) do
+				for _, side in ipairs({ -0.8, 0, 0.8 }) do
+					local origin = Vector3.new(position.X - z * side, position.Y + height, position.Z + x * side)
+
+					if workspace:Raycast(origin, Vector3.new(x * reach, 0, z * reach), params) then
+						return true
+					end
+				end
+			end
+
+			return false
+		end
+
+		if length == 0 or not hits({ -2.5, -1, 0.5, 2 }) then
+			return nil
+		end
+
+		return hits({ jump - 3, jump - 1, jump + 1.5 }) and "wall" or "low"
+	end
+
+	-- notices when we get no closer to a spot
+	way.watch = function(target)
+		local clock = os.clock()
+		return { target = target, best = distanceTo(target, true), since = clock, spot = getRootPart().Position, moved = clock, ground = clock }
+	end
+
+	way.stalled = function(watch)
+		local clock, left = os.clock(), distanceTo(watch.target, true)
+		way.walking = clock
+
+		if way.origin then
+			way.roam = math.max(way.roam, distanceTo(way.origin))
+		end
+
+		if getHumanoid().FloorMaterial ~= Enum.Material.Air then
+			watch.ground = clock
+		end
+
+		if distanceTo(watch.spot) > 0.5 then
+			watch.spot, watch.moved = getRootPart().Position, clock
+		end
+
+		if left < watch.best - math.max(getHumanoid().WalkSpeed * 0.04, 0.5) or watch.ground < clock and clock - watch.ground < 4 then
+			watch.best, watch.since = math.min(left, watch.best), clock
+		end
+
+		-- sliding along a wall is no progress either
+		return clock - watch.moved > 0.3 or clock - watch.since > 0.8
+	end
+
+	-- a few steps, until we are there or stand still
+	local function step(spot)
+		local humanoid = getHumanoid()
+		local limit = os.clock() + math.min(0.5 + distanceTo(spot, true) / math.max(humanoid.WalkSpeed, 1) * 1.5, 4)
+		local watch, stopped = way.watch(spot), state.break1
+		humanoid:MoveTo(spot)
+
+		while distanceTo(spot, true) > 1.5 and os.clock() < limit and humanoid.Health > 0 and (stopped or not state.break1) do
+			RunService.Heartbeat:Wait()
+
+			if way.stalled(watch) then
+				break
+			end
+		end
+	end
+
+	-- we keep walking during the jump
+	way.hop = function(target)
+		local humanoid = getHumanoid()
+		local started, up = os.clock(), false
+		humanoid:MoveTo(target)
+		disableJumpRequests()
+
+		repeat
+			RunService.Heartbeat:Wait()
+			way.walking = os.clock()
+			local air = humanoid.FloorMaterial == Enum.Material.Air
+			local landed = up and not air
+			up = up or air
+		until landed or humanoid.Health == 0 or os.clock() - started > (up and 2.5 or 0.35)
+	end
+
+	local function around(target)
+		local params = solids()
+		local position = getRootPart().Position
+		local x, z, length = heading(position, target)
+		local back = Vector3.new(position.X - x * 1.5, position.Y, position.Z - z * 1.5)
+		local on = math.min(length, 8)
+
+		for _, far in ipairs({ 5, 9, 14, 20, 28 }) do
+			-- the side of the last time first, or we would go back and forth
+			for _, side in ipairs({ way.side, -way.side }) do
+				local spot = Vector3.new(back.X - z * side * far, back.Y, back.Z + x * side * far)
+				local after = Vector3.new(spot.X + x * on, spot.Y, spot.Z + z * on)
+
+				if open(back, spot, params) and firm(spot, params) and open(spot, after, params) and firm(after, params) then
+					way.side = side
+					step(spot)
+					step(after)
+					return true
+				end
+			end
+		end
+
+		return false
+	end
+
+	-- takes a run-up, for things we only just don't get over
+	local function runUp(target)
+		local params = solids()
+		local position = getRootPart().Position
+		local x, z = heading(position, target)
+		local back = Vector3.new(position.X - x * 8, position.Y, position.Z - z * 8)
+
+		if open(position, back, params) and firm(back, params) then
+			step(back)
+			local started = os.clock()
+			getHumanoid():MoveTo(target)
+
+			while distanceTo(position, true) > 3 and os.clock() - started < 1 do
+				RunService.Heartbeat:Wait()
+			end
+		end
+
+		way.hop(target)
+	end
+
+	-- every try is another way to get past what stops us. Returns false when there is nothing left to try
+	-- jump: the saved path says that we get there by jumping
+	way.pass = function(target, try, jump)
+		local obstacle = not jump and way.ahead(target)
+
+		if obstacle ~= "wall" and try == 1 then
+			way.hop(target)
+			return true
+		elseif try <= (jump and 3 or 2) and not (jump and try == 2) and around(target) then
+			return true
+		elseif obstacle ~= "wall" and try <= 3 then
+			runUp(target)
+			return true
+		end
+
+		return false
+	end
+
+	-- the next path avoids this piece for a while
+	way.block = function(waypoint)
+		local till = os.clock() + 180
+
+		if waypoint.from then
+			way.links[waypoint.from * 10000 + waypoint.id] = till
+		end
+
+		if waypoint.id then
+			way.starts[waypoint.id] = till
+		elseif waypoint.goal then
+			way.ends[waypoint.goal] = till
+		end
+	end
+
+	-- keeps count of the places we don't get to. Returns true when we are there after all
+	way.report = function(place, name, arrived)
+		if arrived() then
+			way.lost[place] = nil
+			return true
+		end
+
+		local record = way.lost[place]
+
+		if not record or os.clock() - record.last > 900 then
+			record = { count = 0 }
+			way.lost[place] = record
+		end
+
+		record.count += 1
+		record.last = os.clock()
+		logger.warn("Could not get to", name or place, "(try " .. record.count .. ")")
+
+		-- we don't get away from here at all, or don't get home: start again at the hive
+		if record.count == 2 and getHumanoid().Health > 0 and (way.roam < 12 or name == "Hive") then
+			logger.warn("Stuck here, resetting")
+			getHumanoid().Health = 0
+			localPlayer.CharacterAdded:Wait()
+			task.wait(1)
+
+			if arrived() then
+				way.lost[place] = nil
+				return true
+			end
+		end
+
+		if record.count >= 3 then
+			record.till = os.clock() + 300
+
+			if way.running == coroutine.running() then
+				way.skipped = true
+
+				if record.count == 3 then
+					ui.Notify("Autofarm", "Could not get to " .. tostring(name or place) .. ", doing other things first")
+				end
+			end
+		end
+
+		return false
+	end
+
+	-- a place we just did not get to, while there are other things to do
+	way.given = function(place)
+		local record = way.lost[place]
+
+		if record and record.till and os.clock() < record.till and way.running == coroutine.running() then
+			way.skipped = true
+			return true
+		end
+
+		return false
+	end
+
+	-- one of the things Autofarm does: a place that can't be reached must not keep us from all the others.
+	-- Returns false in that case, otherwise true and what the function returns
+	way.run = function(callback, ...)
+		local before = way.running
+		way.running = coroutine.running()
+		way.skipped = nil
+		local results = table.pack(pcall(callback, ...))
+		way.running = before
+		local skipped = way.skipped
+		way.skipped = nil
+
+		if results[1] then
+			return table.unpack(results, 1, results.n)
+		elseif results[2] == "return" and skipped then
+			state.stopface = nil
+			return false
+		end
+
+		error(results[2], 0)
+	end
+end
+
 local pathNodes = nil
 local pathLinks = nil
 local cannonLinks = nil
@@ -7328,7 +7647,10 @@ local shortcuts = {
 -- toys that did not work are left out of the paths for a while
 local pausedToys = {}
 
-local function findPath(from, to, useCannon, nodes, links)
+local function findPath(from, to, useCannon, nodes, links, skip)
+	-- the saved paths, not a grid made for a field
+	local way = not nodes and state.way or nil
+	local clock = os.clock()
 	local nodePositions = nodes or pathNodes
 	local nodeLinks = links or pathLinks
 	local startNode = nil
@@ -7356,7 +7678,17 @@ local function findPath(from, to, useCannon, nodes, links)
 		local magnitude = (from - nodePosition).magnitude
 		local magnitude2 = (to - nodePosition).magnitude
 
-		if not (not (magnitude < huge) or not (magnitude < 100) or workspace:Raycast(from, nodePosition - from, raycastParams)) then
+		local usable = magnitude < 100
+
+		if way then
+			usable = usable and nodeLinks[k] ~= nil and next(nodeLinks[k]) ~= nil and not (skip and skip[k])
+
+			-- we can't start on a ledge above us, or where we just did not get to
+			magnitude += math.max(nodePosition.Y - from.Y - 6, 0) * 4 + ((way.starts[k] or 0) > clock and 60 or 0)
+			magnitude2 += (way.ends[k] or 0) > clock and 30 or 0
+		end
+
+		if not (not (magnitude < huge) or not usable or workspace:Raycast(from, nodePosition - from, raycastParams)) then
 			huge = magnitude
 			startNode = k
 		end
@@ -7398,7 +7730,31 @@ local function findPath(from, to, useCannon, nodes, links)
 		end
 
 		if not currentNode then
-			return
+			if not way then
+				return
+			end
+
+			-- no path leads there: as close as we can get from here
+			local closest, spot = math.huge, nil
+			local others = skip or {}
+
+			for k in pairs(closedSet) do
+				local distance = (nodePositions[k] - to).magnitude
+				others[k] = true
+
+				if distance < closest then
+					closest = distance
+					spot = k
+				end
+			end
+
+			if spot and closest < huge2 + 25 then
+				goalNode = spot
+				break
+			end
+
+			-- or we are at a piece of path that leads nowhere
+			return findPath(from, to, useCannon, nil, nil, others)
 		end
 
 		if currentH < huge3 then
@@ -7420,6 +7776,11 @@ local function findPath(from, to, useCannon, nodes, links)
 			if not closedSet[k] and not (shortcut and (not useCannon or (pausedToys[shortcut.toy] or 0) > os.clock())) then
 				-- a shortcut costs as much as the distance we could walk in the same time
 				local newCost = currentG + (shortcut and shortcut.time * walkSpeed or (neighborPosition - currentPosition).magnitude)
+
+				-- we got stuck there
+				if way and (way.links[currentNode * 10000 + k] or 0) > clock then
+					newCost += 300
+				end
 
 				if not openSet[k] then
 					local v92 = newCost
@@ -7444,12 +7805,18 @@ local function findPath(from, to, useCannon, nodes, links)
 		if not cameFromEntry then
 			break
 		else
-			table.insert(pathPoints, 1, { Position = nodePositions[parent], Label = cameFromEntry.connection.label })
+			table.insert(pathPoints, 1, { Position = nodePositions[parent], Label = cameFromEntry.connection.label, from = cameFromEntry.parent, id = parent })
 			parent = cameFromEntry.parent
 		end
 	end
 
-	table.insert(pathPoints, { Position = to, Label = "" })
+	table.insert(pathPoints, { Position = to, Label = "", goal = goalNode })
+
+	-- jumps are made for the start of their piece of path, and something may be between us and the end of it
+	if way and not shortcuts[pathPoints[1].Label] and (pathPoints[1].Label ~= "" or workspace:Raycast(from, pathPoints[1].Position - from, raycastParams)) then
+		table.insert(pathPoints, 1, { Position = nodePositions[startNode], Label = "", id = startNode })
+	end
+
 	return pathPoints
 end
 
@@ -7467,17 +7834,38 @@ local function walkTo(target, timeout, range)
 	getHumanoid():MoveTo(target)
 	local now, finished = os.clock()
 	local lastOrder = now
+	local way = state.way
+	local watch, tries = way.watch(target), 0
 
 	connections:Add("movetofinished", getHumanoid().MoveToFinished:Connect(function()
-		finished = true
-		connections:Cancel("movetofinished")
+		-- the steps around something end somewhere else
+		if tries == 0 or distanceTo(target, true) < 3 then
+			finished = true
+			connections:Cancel("movetofinished")
+		end
 	end))
 
 	if timeout == true then
 		timeout = 2 + distanceTo(target, true) / getHumanoid().WalkSpeed
 	end
 
+	timeout = timeout or 5
+
 	while not finished do
+		if way.stalled(watch) and tries < 2 and getHumanoid().Health > 0 and distanceTo(target, true) > math.max(range or 5, 3) then
+			local started = os.clock()
+			tries += 1
+
+			if not way.pass(target, tries) then
+				tries = 2
+			end
+
+			timeout += math.min(os.clock() - started, 3)
+			lastOrder = os.clock()
+			getHumanoid():MoveTo(target)
+			watch = way.watch(target)
+		end
+
 		if os.clock() - lastOrder > 4 then
 			lastOrder = os.clock()
 			getHumanoid():MoveTo(target)
@@ -7591,6 +7979,7 @@ local convertHoney, nightMemoryMatch
 do
 	local travelTo
 
+	-- returns "blocked" when we got stuck, "fell" when we are not where the path is, nothing at its end or when stopped
 	travelTo = function(to, stepLabel, landedOff)
 		if getHumanoid().Health == 0 then
 			error("return", 0)
@@ -7619,7 +8008,35 @@ do
 
 		state.break1 = nil
 		local cannon = cfg.vars.cannon and not landedOff
+		local way = state.way
 		local path = findPath(getRootPart().Position, to, cannon)
+
+		if not path then
+			-- something low may be between us and the paths
+			path = findPath(getRootPart().Position + Vector3.new(0, 5, 0), to, cannon)
+			local near = {}
+
+			for k, nodePosition in pairs(pathNodes) do
+				local distance = distanceTo(nodePosition)
+
+				if distance < 60 and pathLinks[k] and next(pathLinks[k]) ~= nil then
+					table.insert(near, { spot = nodePosition, distance = distance + ((way.starts[k] or 0) > os.clock() and 60 or 0) })
+				end
+			end
+
+			table.sort(near, function(a, b)
+				return a.distance < b.distance
+			end)
+
+			-- or look for a way to one of them, before starting again at the hive
+			for i = 1, 3 do
+				if not path and near[i] and climb.to(near[i].spot, 4, 6, function() end, 4) then
+					path = findPath(getRootPart().Position, to, cannon)
+				end
+			end
+
+			way.none = not path
+		end
 
 		if not path and distanceTo(localPlayer.SpawnPos.Value.Position, true) > 9 then
 			logger.warn("No path found", stepLabel and "(" .. stepLabel .. ")" or nil)
@@ -7702,22 +8119,50 @@ do
 			end
 
 			getHumanoid():MoveTo(waypoint.Position)
-			local lastMoved, lastOrder = os.clock(), os.clock()
-			position2 = getRootPart().Position
+			local lastOrder = os.clock()
+			local watch, tries = way.watch(waypoint.Position), 0
+			local closest = watch.best
 
 			while distanceTo(waypoint.Position, true) > 4 do
 				if not RunService.Heartbeat:Wait() then
 					break
 				end
 
+				-- somebody else stopped us
+				if state.break1 or getHumanoid().Health == 0 then
+					return
+				end
+
 				local clock = os.clock()
 
-				if distanceTo(position2) > 0.5 then
-					position2 = getRootPart().Position
-					lastMoved = clock
-				elseif clock - lastMoved > 0.3 then
-					stopMovement()
-					return
+				if way.stalled(watch) then
+					-- the next thing in the way, not the same one
+					if watch.best < closest - 6 then
+						closest = watch.best
+						tries = 0
+					end
+
+					tries += 1
+
+					if not way.pass(waypoint.Position, tries, waypoint.Label ~= "") then
+						-- plan the way there over the ground itself
+						if tries > 4 or not climb.to(waypoint.Position, 4, waypoint.id and 6 or 12, function() end, 4) then
+							way.block(waypoint)
+							stopMovement()
+							return "blocked"
+						end
+
+						tries = 4
+					end
+
+					if state.break1 or getHumanoid().Health == 0 then
+						return
+					end
+
+					clock = os.clock()
+					lastOrder = clock
+					getHumanoid():MoveTo(waypoint.Position)
+					watch = way.watch(waypoint.Position)
 				end
 
 				-- the game forgets where we were going after 8 seconds
@@ -7725,6 +8170,40 @@ do
 					lastOrder = clock
 					getHumanoid():MoveTo(waypoint.Position)
 				end
+			end
+
+			-- below the path: it goes on somewhere we can't get to from here
+			if waypoint.id and not way.careless and (way.odd[waypoint.id] or 0) < os.clock() and getHumanoid().FloorMaterial ~= Enum.Material.Air and waypoint.Position.Y - getRootPart().Position.Y > 6 then
+				way.odd[waypoint.id] = os.clock() + 60
+				return "fell"
+			end
+		end
+	end
+
+	-- follows the saved paths, and takes another one when something stops us
+	local function travel(target, label, arrived)
+		local way = state.way
+		local tries, falls, ends = 0, 0, 0
+
+		while tries < 4 and ends < 2 and not arrived() do
+			way.none = nil
+			-- the saved heights may be wrong there
+			way.careless = falls >= 6
+			local ok, result = pcall(travelTo, target, label)
+
+			if not ok and result ~= "return" then
+				error(result, 0)
+			elseif getHumanoid().Health == 0 or not ok and way.none then
+				error("return", 0)
+			elseif result == "fell" then
+				falls += 1
+			elseif not ok or result == "blocked" then
+				tries += 1
+			elseif state.break1 then
+				error("return", 0)
+			else
+				-- the path ended, but not close enough
+				ends += 1
 			end
 		end
 	end
@@ -8147,10 +8626,23 @@ do
 
 			local speed = math.max(humanoid.WalkSpeed, 1)
 			local limit = os.clock() + 1 + distanceTo(target, true) / speed * 1.5
+			local watch, hops = state.way.watch(target), 0
 
 			while distanceTo(target, true) > 1.5 do
 				if os.clock() > limit or humanoid.Health == 0 then
 					return false
+				end
+
+				-- caught on an edge
+				if state.way.stalled(watch) then
+					if hops < 2 and state.way.ahead(target) == "low" then
+						hops += 1
+						limit += 1
+						state.way.hop(target)
+						watch = state.way.watch(target)
+					elseif os.clock() - watch.moved > 1 then
+						return false
+					end
 				end
 
 				humanoid:MoveTo(target)
@@ -8294,21 +8786,34 @@ do
 			end
 
 			local key = string.format("%d %d %d", target.X, target.Y, target.Z)
+
+			if state.way.given(key) then
+				error("return", 0)
+			end
+
+			state.way.origin, state.way.roam = getRootPart().Position, 0
 			local gap = climb.gap(target)
-			local arrived = false
+			local planned = false
+
+			local function arrived()
+				return distanceTo(target) <= 10
+			end
 
 			-- no saved path goes there, or the saved path just failed to get us there
 			if gap < 1000 and (gap > 25 or os.clock() - (climb.missed[key] or -math.huge) < 120) then
-				arrived = climb.to(target, 6, 6, travelTo)
+				planned = true
+				climb.to(target, 6, 6, travelTo)
 			end
 
-			if not arrived then
-				travelTo(target, label)
+			travel(target, label, arrived)
+
+			if not arrived() and not planned and gap < 1000 then
+				climb.to(target, 6, 6, travelTo)
 			end
 
-			climb.missed[key] = distanceTo(target) > 10 and os.clock() or nil
+			climb.missed[key] = not arrived() and os.clock() or nil
 
-			if distanceTo(target) > 10 then
+			if not state.way.report(key, label, arrived) then
 				error("return", 0)
 			else
 				state.stopface = nil
@@ -8325,9 +8830,19 @@ do
 				input.pressKey(Enum.KeyCode.LeftShift)
 			end
 
-			travelTo(position + Vector3.new(0, 0, currentFieldName == "Coconut Field" and -10 or 0), currentFieldName)
+			if state.way.given(currentFieldName) then
+				error("return", 0)
+			end
 
-			if getFieldAt(getRootPart().Position) ~= currentField then
+			state.way.origin, state.way.roam = getRootPart().Position, 0
+
+			local function arrived()
+				return getFieldAt(getRootPart().Position) == currentField
+			end
+
+			travel(position + Vector3.new(0, 0, currentFieldName == "Coconut Field" and -10 or 0), currentFieldName, arrived)
+
+			if not state.way.report(currentFieldName, currentFieldName, arrived) then
 				local field = getFieldAt(getRootPart().Position)
 				logger.warn("Failed to move to", currentFieldName)
 				logger.warn("Player field", field and field.Name or "nil")
@@ -8601,6 +9116,14 @@ do
 		input.prepareInput()
 		input.pressKey(Enum.KeyCode.Space)
 		waitForLanding()
+	end
+
+	-- the only way out of there
+	handlers.Reset = function()
+		getHumanoid().Health = 0
+		localPlayer.CharacterAdded:Wait()
+		task.wait(1)
+		error("return", 0)
 	end
 
 	handlers.Drop = function()
@@ -44959,6 +45482,205 @@ do
 		end)
 	end
 
+	-- where every active quest stands: { [quest] = { title, tasks = { { text, value, goal, percent, total } } } }
+	-- false instead of a quest means that it could not be read this time
+	discord.ReadQuests = function()
+		local playerCache = gameApi:Cache()
+		local now = workspace:GetServerTimeNow()
+		local quests, order = {}, {}
+
+		local function text(value)
+			if type(value) == "function" then
+				value = secureCall(value, playerCache)
+			end
+
+			return type(value) == "string" and value or nil
+		end
+
+		for _, active in ipairs(playerCache.Quests.Active) do
+			local name = active.Name
+
+			local ok, entry = pcall(function()
+				local quest = secureCall(gameApi.Quests.Get, nil, name)
+
+				if not quest or quest.Hidden or quest.Expiration and now >= quest.Expiration then
+					return nil
+				end
+
+				local tasks = quest.Tasks
+
+				if type(tasks) == "function" then
+					tasks = secureCall(tasks, playerCache)
+				end
+
+				local progress = secureCall(gameApi.Quests.Progress, nil, quest.Name, playerCache)
+
+				if type(progress) ~= "table" or type(tasks) ~= "table" then
+					return false
+				end
+
+				local result = { title = text(quest.DisplayName) or quest.Name, tasks = {} }
+
+				for i, task_ in ipairs(tasks) do
+					local done = progress[i]
+
+					if type(done) ~= "table" or type(done[1]) ~= "number" then
+						return false
+					end
+
+					local goal = math.floor(tonumber(done[3]) or 1)
+					local description = text(task_.Description) or tostring(task_.Type)
+
+					-- some descriptions already hold the numbers, they are shown separately here
+					description = string.gsub(description, "<[^>]->", "")
+					description = string.gsub(description, "%s*%(?[%d,%.]+%a*%s*/%s*[%d,%.]+%a*%)?", "")
+					description = string.gsub(description, "[%s%.]+$", "")
+
+					if #description > 150 then
+						description = string.match(string.sub(description, 1, 150), "^(.*)%s") or tostring(task_.Type)
+					end
+
+					result.tasks[i] = {
+						text = description,
+						value = math.min(math.floor(tonumber(done[2]) or 0), goal),
+						goal = goal,
+						percent = math.clamp(math.floor(done[1] * 100), 0, 100),
+						-- "Have 25 bees" also counts what was there before the quest
+						total = string.sub(tostring(task_.Type), 1, 4) == "Have",
+					}
+				end
+
+				return result
+			end)
+
+			if not ok then
+				logger.warn("Quest progress:", name, entry)
+				entry = false
+			end
+
+			if entry ~= nil and quests[name] == nil then
+				quests[name] = entry
+				table.insert(order, name)
+			end
+		end
+
+		return quests, order
+	end
+
+	-- the first message shows every quest, the ones after it only what was added since the last look
+	discord.SendQuestProgress = function()
+		local quests, order = discord.ReadQuests()
+		local before = discord.questsBefore
+		local now = os.clock()
+		local minutes = before and math.max(math.round((now - before.time) / 60), 1)
+		local output = {}
+
+		for _, name in ipairs(order) do
+			local quest = quests[name]
+			local old = before and before.quests[name]
+
+			if not quest then
+				-- not readable this time: compare with the older numbers next time
+				quests[name] = old or false
+				continue
+			end
+
+			local lines = {}
+			local finished = 0
+
+			for i, task_ in ipairs(quest.tasks) do
+				if task_.percent >= 100 then
+					finished += 1
+				end
+
+				local added = 0
+
+				if before and old ~= false then
+					local oldTask = old and old.tasks[i]
+
+					if oldTask and oldTask.goal == task_.goal and oldTask.value <= task_.value then
+						added = task_.value - oldTask.value
+					elseif not task_.total then
+						-- a new quest, or the same one started again
+						added = task_.value
+					end
+				end
+
+				if not before or added > 0 then
+					table.insert(
+						lines,
+						(added > 0 and "**+" .. formatNumber(added) .. "** " or "")
+							.. task_.text
+							.. ": "
+							.. formatNumber(task_.value)
+							.. " / "
+							.. formatNumber(task_.goal)
+							.. (task_.percent >= 100 and " \u{2705}" or " (" .. task_.percent .. "%)")
+					)
+				end
+			end
+
+			if lines[1] then
+				table.insert(output, (output[1] and "\n" or "") .. "**" .. quest.title .. "** - " .. finished .. "/" .. #quest.tasks .. " done")
+				table.move(lines, 1, #lines, #output + 1, output)
+			end
+		end
+
+		discord.questsBefore = { quests = quests, time = now }
+
+		if not output[1] then
+			if before then
+				return
+			end
+
+			output[1] = "No active quest right now"
+		end
+
+		table.insert(output, "\nTimestamp: <t:" .. os.time() .. ":R>")
+
+		local title = before and "Quest Progress (last " .. minutes .. " min)" or "Quest Progress (now)"
+		local message = nil
+
+		-- Discord takes at most 4096 characters per message
+		for _, line in ipairs(output) do
+			if message and #message + #line > 3900 then
+				discord.Send(title, message)
+				message = nil
+			end
+
+			message = message and message .. "\n" .. line or line
+		end
+
+		discord.Send(title, message)
+	end
+
+	discord.WatchQuests = function(enabled)
+		threads:Cancel("questprogress")
+
+		if not enabled then
+			return
+		end
+
+		discord.questsBefore = nil
+
+		threads:Add("questprogress", function()
+			local last = -math.huge
+
+			while task.wait(1) and cfg do
+				local webhook = cfg.webhook
+
+				if webhook.enabled and webhook.url ~= "" and not state.disconnect and os.clock() - last >= webhook.interval * 60 then
+					last = os.clock()
+					local ok, err = pcall(discord.SendQuestProgress)
+
+					if not ok then
+						logger.warn("Quest progress:", err)
+					end
+				end
+			end
+		end)
+	end
+
 	discord.Split = function(payload, extraEmbeds, text, title)
 		local charCount = 0
 		local existingLength = 0
@@ -47459,6 +48181,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		-- set while fighting a boss that hurts on touch: true means drop the current target and step away
 		local function dodging()
 			return state.dodge ~= nil and state.dodge()
+				or state.hasteOptions ~= nil and state.pickHaste(state.hasteOptions, state.targetKind, state.targetObject) ~= nil
 		end
 
 		-- nil when the object has no usable position (an error here would stop the whole farm loop every second)
@@ -52964,7 +53687,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			local limit = math.max(3, 1 + distanceTo(part.Position, true) / getHumanoid().WalkSpeed)
 
 			while true do
-				if not RunService.Heartbeat:Wait() then
+				if not RunService.Heartbeat:Wait() or dodging() then
 					return
 				else
 					if not part.Parent or os.clock() - now > limit or distanceTo(part.Position, true) < 2 then
@@ -53122,15 +53845,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 
 			for _, gridColumn in pairs(gridColumns) do
 				for _, cellNode in pairs(gridColumn) do
-					local hasLinks = false
-					local v150, v151, v152 = pairs(nodeEdges[cellNode])
-					local v153 = table.pack(v150(v151, v152))
-
-					if v153[1] then
-						hasLinks = true
-					end
-
-					if not hasLinks then
+					if next(nodeEdges[cellNode]) == nil then
 						removeNode(cellNode)
 						local edgeIndex = table.find(edgeNodes, cellNode)
 
@@ -53648,9 +54363,100 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			return true
 		end
 
-		collectTarget = function(options)
+		-- Keep Haste: every Haste token adds a stack and starts its 20 seconds again. Goes for them while there are
+		-- fewer stacks than wanted, and in time before they run out
+		do
+			-- things that lose their use when we walk away from them, only left when Haste is about to end
+			local standing = { "Precise", "Duped", "Triangulate", "Cloud", "Puppy Ball", "Coconut", "Shower" }
+			state.haste = { stacks = 0, left = 0, length = 20 }
+
+			threads:Add("HasteWatch", function()
+				while task.wait(0.25) and cfg do
+					if cfg.autofarm.keephaste then
+						local ok, tile = pcall(secureCall, gameApi.BuffTile, "Haste")
+						local label = buffs.Graph and buffs.Graph.haste
+						local haste = state.haste
+
+						pcall(function()
+							if label and not label.Parent then
+								label = nil
+							end
+
+							tile = ok and type(tile) == "table" and tile or nil
+							local length = tile and tonumber(tile.TimerDur) or 20
+							local left = nil
+
+							if tile and tonumber(tile.TimerStart) then
+								left = length - (os.time() - tile.TimerStart)
+							elseif label and label.Parent:FindFirstChild("Bar") then
+								left = label.Parent.Bar.Size.Y.Scale * length
+							end
+
+							haste.length = length
+							haste.left = math.clamp(left or 0, 0, length)
+							haste.stacks = haste.left > 0 and (label and tonumber(string.match(label.Text, "%d+")) or 1) or 0
+						end)
+					end
+				end
+			end)
+
+			-- the Haste token to get now, or nil. kind and object: what we would do or are doing instead
+			state.pickHaste = function(opts, kind, object)
+				if not cfg.autofarm.keephaste or opts.loot or opts.combo or object and tracked.tokenlink[object] then
+					return nil
+				end
+
+				local haste = state.haste
+				local missing = haste.stacks < cfg.autofarm.hastestacks
+				-- with less than this left, a token that comes later could be too late
+				local ending = haste.stacks > 0 and haste.left < math.min(haste.length * 0.45, 9)
+
+				if not ending and kind then
+					for _, word in ipairs(standing) do
+						if string.find(kind, word, 1, true) then
+							return nil
+						end
+					end
+				end
+
+				local best = nil
+
+				for token in pairs(tracked.tokens) do
+					local cached = token.Name == true
+					local decal = not cached and token.Parent and token:FindFirstChild("FrontDecal")
+					local icon = cached and token.Icon or decal and decal.Texture
+
+					if icon and string.find(icon, "65867881", 1, true) and (cached or not token:FindFirstChild("Spots")) then
+						local point = token.Position
+						local distance = distanceTo(point, true)
+
+						-- enough stacks and time: only the ones that are on the way
+						if (missing or ending or distance < 12) and distance / math.max(getHumanoid().WalkSpeed, 1) < 3.5 and (not best or distance < best.d) then
+							local field = getFieldAt(point)
+							local wanted = opts.ignorefield and not field or not opts.ignorefield and field == currentField
+
+							if wanted and (not opts.range or (opts.origin - point).Magnitude < opts.range) and (not opts.checkheight or math.abs(point.Y - getRootPart().Position.Y) < 6) and not (opts.avoid and isPathClear(point, opts.avoid)) then
+								best = { d = distance, v = token }
+							end
+						end
+					end
+				end
+
+				return best and best.v
+			end
+		end
+
+		local function collectPicked(options)
 			local targetKind, targetObject = pickTarget(options)
+			local hasteToken = state.pickHaste and state.pickHaste(options, targetKind, targetObject)
+
+			if hasteToken then
+				targetKind, targetObject = "Token", hasteToken
+				state.hasteOptions = nil
+			end
+
 			state.targetKind = targetKind
+			state.targetObject = targetObject
 
 			if targetKind == "Token" then
 				return collectToken(targetObject)
@@ -53736,6 +54542,14 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				return
 			end
 			return collectObject(targetObject)
+		end
+
+		collectTarget = function(options)
+			-- while this is set, walking to something else stops as soon as a Haste token has to be run to
+			state.hasteOptions = cfg.autofarm.keephaste and not options.loot and options or nil
+			local result = collectPicked(options)
+			state.hasteOptions = nil
+			return result
 		end
 
 		farmStep = function(options)
@@ -57399,6 +58213,22 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 
 			task.wait(1)
 			error("return", 0)
+		end
+
+		-- a toy we can't get to is left out for 5 minutes, the others go on
+		do
+			local use = toyUse.Do
+
+			toyUse.Do = function(toySelf, name, ...)
+				local results = table.pack(state.way.run(use, toySelf, name, ...))
+
+				if not results[1] then
+					toySelf.time[name] = os.clock()
+					return
+				end
+
+				return table.unpack(results, 2, results.n)
+			end
 		end
 
 		useDispensers = function(v139)
@@ -66911,8 +67741,10 @@ do
 	}
 
 	local function v134()
+		local way = state.way
+
 		if cfg.beesmas.roboparty then
-			doRoboParty()
+			way.run(doRoboParty)
 		end
 
 		if cfg.autofarm.farmmeteorshowers then
@@ -66958,11 +67790,11 @@ do
 		end
 
 		if not (not cfg.toys.enabled or not cfg.boosters.enabled2 or not cfg.boosters.allowed) then
-			pickBoostedField(nil, true)
+			way.run(pickBoostedField, nil, true)
 		end
 
 		if cfg.puffshrooms.enabled then
-			farmPuffshroom()
+			way.run(farmPuffshroom)
 		end
 
 		local autofarm = cfg.autofarm
@@ -66974,11 +67806,11 @@ do
 
 		if (not autofarm.autopopstar or not buffs["Pop Star Aura"] and not buffs["Tidal Surge"]) and (not autofarm.autoscorchingstar or not buffs["Scorching Star Aura"]) and (not autofarm.autogummystar or not buffs["Gummy Star Aura"]) then
 			if not (not autofarm.farmfireflies or not (Lighting.ClockTime >= 19 or not not (Lighting.ClockTime <= 5))) then
-				nightMemoryMatch()
+				way.run(nightMemoryMatch)
 			end
 
 			if cfg.sprouts.enabled then
-				farmSprouts()
+				way.run(farmSprouts)
 			end
 
 			local interrupt = toys.interrupt or state.conversions >= toys.conversions
@@ -66987,7 +67819,7 @@ do
 			if not interrupt and not intwhitelist then
 				if toys.enabled then
 					if toys.prog then
-						remoteData:Handle()
+						way.run(remoteData.Handle, remoteData)
 					end
 
 					if toys.wealthclock then
@@ -66996,23 +67828,23 @@ do
 				end
 			else
 				if not (not interrupt and not intwhitelist.Combat) then
-					v128()
+					way.run(v128)
 				end
 
 				if not (not toys.enabled or not toys.prog) then
-					remoteData:Handle()
+					way.run(remoteData.Handle, remoteData)
 				end
 
 				if interrupt or intwhitelist.Toys then
-					Viet69Blender.run()
+					way.run(Viet69Blender.run)
 				end
 
 				if not (not cfg.planters.enabled or not interrupt and not intwhitelist.Planters) then
-					planterRewards()
+					way.run(planterRewards)
 				end
 
 				if not (not toys.enabled or not interrupt and not intwhitelist.Toys) then
-					useDispensers()
+					way.run(useDispensers)
 				end
 
 				if interrupt then
@@ -67483,6 +68315,9 @@ do
 
 		while RunService.Heartbeat:Wait() do
 			if not state.stop then
+				-- left over when something was stopped halfway
+				state.hasteOptions = nil
+
 				if getHumanoid().Health == 0 then
 					localPlayer.CharacterAdded:Wait()
 					task.wait(1)
@@ -67502,7 +68337,7 @@ do
 					end
 
 					closePopups()
-					v127()
+					state.way.run(v127)
 					v134()
 				end)
 
@@ -67799,6 +68634,1108 @@ state.hivePlaces = function()
 	end
 
 	return places
+end
+
+-- what the game saved about combos, it changes with every discovery and every reward
+state.comboData = function()
+	local parts = {}
+
+	local function add(name, value, depth)
+		if type(value) == "table" and depth < 5 then
+			for key, inner in pairs(value) do
+				add(name .. "." .. tostring(key), inner, depth + 1)
+			end
+		else
+			table.insert(parts, name .. "=" .. tostring(value))
+		end
+	end
+
+	pcall(function()
+		for key, value in pairs(gameApi:Cache()) do
+			if string.find(string.lower(tostring(key)), "combo", 1, true) then
+				add(tostring(key), value, 0)
+			end
+		end
+	end)
+
+	table.sort(parts)
+	return table.concat(parts, "|")
+end
+
+-- Claims what discovering Hive Combos gives: the tiers of the Hive Combo badge, and with menu also the rewards in
+-- Bee Menu > Hive Combos. In there it only presses buttons, like a player does.
+-- That page is a grid of pictures. Combos with a reward to claim have a red "!", pressing the picture claims it.
+-- all: presses every combo when no "!" can be found.
+-- Returns how many it got, how far the badge is, what it saw in the menu, and how many still have a "!",
+-- or -1 when the page did not open
+state.claimCombos = function(menu, all)
+	local claimed, progress, report = 0, "", {}
+
+	-- the badge
+	for name in pairs(secureCall(gameApi.Badges.GetSets) or {}) do
+		for _ = 1, 5 do
+			local data = secureCall(gameApi.Badges.GetSetData, name, gameApi:Cache())
+
+			if not data or not string.find(string.lower(tostring(name) .. " " .. tostring(data.TierName)), "hive ?combo") then
+				break
+			end
+
+			local new = tostring(data.TierName) .. " " .. tostring(data.PercentProgress)
+
+			if not data.NextTier or data.PercentProgress ~= 1 or new == progress then
+				progress = new
+				break
+			end
+
+			progress = new
+			logger.log("Claiming", data.TierName)
+			gameApi:Event("BadgeEvent", "Collect", name)
+			claimed += 1
+			task.wait(0.7)
+		end
+	end
+
+	if not menu then
+		return claimed, progress, report, 0
+	end
+
+	local screen = localPlayer.PlayerGui.ScreenGui
+	local menus = screen:FindFirstChild("Menus")
+
+	-- the text of a label or button, without styles
+	local function textOf(object)
+		local text = (object:IsA("TextLabel") or object:IsA("TextButton")) and object.Text or ""
+		return string.lower(string.match(string.gsub(text, "<[^>]+>", ""), "^%s*(.-)%s*$"))
+	end
+
+	local function letters(text)
+		return (string.gsub(string.lower(text), "[^%w]", ""))
+	end
+
+	local function shown(object)
+		while object and object:IsA("GuiObject") do
+			if not object.Visible then
+				return false
+			end
+
+			object = object.Parent
+		end
+
+		return true
+	end
+
+	-- how many functions of the game wait for something to happen with this button
+	local function listeners(button, signal)
+		local ok, list = pcall(function()
+			return getconnections(button[signal])
+		end)
+
+		return ok and list and #list or 0
+	end
+
+	local function press(button)
+		if listeners(button, "MouseButton1Click") == 0 and listeners(button, "Activated") == 0 and listeners(button, "MouseButton1Down") > 0 then
+			secureCall(firesignal, button.MouseButton1Down, 0, 0)
+			RunService.Heartbeat:Wait()
+			secureCall(firesignal, button.MouseButton1Up, 0, 0)
+		else
+			input:pressButton(button, true, true, listeners(button, "MouseButton1Click") == 0 and listeners(button, "Activated") > 0)
+		end
+	end
+
+	-- waits until something can be found
+	local function wait(find, seconds)
+		local now = os.clock()
+		local found = find()
+
+		while not found and os.clock() - now < seconds do
+			task.wait(0.1)
+			found = find()
+		end
+
+		return found
+	end
+
+	-- whether the page with the combos is open
+	local function page()
+		local second = nil
+
+		for _, object in ipairs(screen:GetDescendants()) do
+			local text = textOf(object)
+
+			if string.find(text, "discovered%s+%d+%s+of%s+%d+") and shown(object) then
+				return object
+			elseif not second and (string.find(text, "hive bonus", 1, true) or string.find(text, "undiscovered", 1, true) or letters(text) == "discoveryreward") and shown(object) then
+				second = object
+			end
+		end
+
+		return second
+	end
+
+	-- the button that opens it
+	local function entry()
+		local second = nil
+
+		for _, object in ipairs(menus:GetDescendants()) do
+			if object:IsA("GuiObject") then
+				local text = letters(textOf(object))
+				local name = object:IsA("GuiButton") and letters(object.Name) or ""
+
+				if (string.find(text, "^hivecombo") and #text < 30 and not string.find(text, "discovered") or string.find(name, "combo")) and shown(object) then
+					local at = object
+
+					for _ = 1, 4 do
+						if at:IsA("GuiButton") or not at.Parent or not at.Parent:IsA("GuiObject") then
+							break
+						end
+
+						at = at.Parent
+					end
+
+					local button = at:IsA("GuiButton") and at or object.Parent:FindFirstChildWhichIsA("GuiButton")
+
+					-- the title of the page itself, next to the button that closes it
+					if button and (string.find(letters(button.Name), "close", 1, true) or textOf(button) == "x") then
+						button = nil
+					end
+
+					if button and (text == "hivecombos" or name == "hivecombos") then
+						return button
+					end
+
+					second = second or button
+				end
+			end
+		end
+
+		return second
+	end
+
+	-- all of the menu the combos are in, but no other menu: those have buttons to claim something too
+	local function pageRoot()
+		local at = page()
+
+		while at and at.Parent and at.Parent ~= screen and at.Parent ~= menus and at.Parent.Parent ~= menus do
+			at = at.Parent
+		end
+
+		return at
+	end
+
+	-- the frame that holds all of one combo, and whether we still have to find it
+	local function cardOf(object)
+		local at = object.Parent
+		local card, undiscovered, last = nil, false, nil
+
+		for _ = 1, 7 do
+			if not at or not at:IsA("GuiObject") or at == menus or at.Parent == menus or at:IsA("ScrollingFrame") then
+				break
+			end
+
+			local bonus, unknown, rewards = 0, 0, 0
+
+			for _, other in ipairs(at:GetDescendants()) do
+				local text = textOf(other)
+				bonus += string.find(text, "hive bonus", 1, true) and 1 or 0
+				unknown += string.find(text, "undiscovered", 1, true) and 1 or 0
+				rewards += letters(text) == "discoveryreward" and 1 or 0
+			end
+
+			-- more than one combo
+			if unknown > 1 or rewards > 1 or bonus > 10 then
+				break
+			end
+
+			if bonus > 0 or unknown > 0 then
+				card, undiscovered = at, unknown > 0
+				break
+			end
+
+			last = at
+			at = at.Parent
+		end
+
+		return card or last, undiscovered
+	end
+
+	-- everything that would look different after claiming. calm: without what can blink all the time
+	local function look(card, calm)
+		local parts = {}
+
+		for _, object in ipairs(card:GetDescendants()) do
+			if object:IsA("GuiObject") then
+				local picture = not calm and (object:IsA("ImageLabel") or object:IsA("ImageButton"))
+				table.insert(parts, object.Name .. textOf(object) .. tostring(object.Visible) .. (picture and tostring(object.Image) .. tostring(object.ImageTransparency) .. tostring(object.ImageColor3) or "") .. (calm and "" or tostring(object.BackgroundColor3)))
+			end
+		end
+
+		return table.concat(parts, "|")
+	end
+
+	local tried = {}
+	local misses = 0
+
+	-- the combo a card is about, also when the list is made anew
+	local function nameOf(card)
+		local names = {}
+
+		for _, object in ipairs(card:GetDescendants()) do
+			local text = textOf(object)
+
+			if text ~= "" and not string.find(text, "claim") and letters(text) ~= "discoveryreward" then
+				table.insert(names, text)
+			end
+		end
+
+		return table.concat(names, "|")
+	end
+
+	-- cards of found combos that offer something, those that say so first. Nothing that has a price
+	local function offers()
+		local sure, maybe = {}, {}
+		local root = pageRoot()
+
+		for _, object in ipairs(root and root:GetDescendants() or {}) do
+			local text = textOf(object)
+
+			if text ~= "" and #text < 40 and not string.find(text, "robux") and not string.find(text, "r%$") then
+				local claim = string.find(text, "claim") and not string.find(string.gsub(text, "unclaimed", ""), "claimed") or string.find(text, "^collect") and not string.find(text, "^collected")
+
+				if (claim or letters(text) == "discoveryreward") and shown(object) then
+					local card, undiscovered = cardOf(object)
+
+					-- one for all of them, at the top of the page
+					local all = claim and string.find(text, "%f[%a]all%f[%A]") ~= nil
+
+					if all then
+						card, undiscovered = object.Parent, false
+					end
+
+					if card and not undiscovered then
+						local done = false
+
+						for _, other in ipairs(all and {} or card:GetDescendants()) do
+							local word = letters(textOf(other))
+							done = done or word == "claimed" or word == "received" or word == "collected"
+						end
+
+						if not done then
+							table.insert(claim and sure or maybe, { card = card, label = object, name = nameOf(card) })
+						end
+					end
+				end
+			end
+		end
+
+		for _, offer in ipairs(maybe) do
+			table.insert(sure, offer)
+		end
+
+		return sure
+	end
+
+	-- a click with the mouse, when the button does not react to anything else. Only where nothing is in front of it
+	local function click(object)
+		local list = object:FindFirstAncestorWhichIsA("ScrollingFrame")
+
+		if list then
+			list.CanvasPosition += Vector2.new(0, object.AbsolutePosition.Y - list.AbsolutePosition.Y - list.AbsoluteSize.Y / 2 + object.AbsoluteSize.Y / 2)
+			task.wait(0.15)
+		end
+
+		local point = object.AbsolutePosition + object.AbsoluteSize / 2
+		local covered = false
+
+		for _, own in ipairs(ScreenGui:GetDescendants()) do
+			if own:IsA("GuiObject") and own.Parent == ScreenGui and own.Visible then
+				local x, y = input.getButtonPosition(object)
+				local from, to = own.AbsolutePosition, own.AbsolutePosition + own.AbsoluteSize
+
+				covered = covered or x >= from.X and x <= to.X and y >= from.Y and y <= to.Y
+			end
+		end
+
+		local inset = getService("GuiService"):GetGuiInset()
+
+		-- something else of the game is in front of it
+		local function blocked(x, y)
+			local front = localPlayer.PlayerGui:GetGuiObjectsAtPosition(x, y)[1]
+			return front and front ~= object and not front:IsDescendantOf(object) and not object:IsDescendantOf(front) and front.Parent ~= object.Parent
+		end
+
+		if blocked(point.X, point.Y) and blocked(point.X + inset.X, point.Y + inset.Y) then
+			return false
+		end
+
+		-- our own window is in front of it: away for the moment of the click
+		covered = covered and ScreenGui.Enabled
+
+		if covered then
+			ScreenGui.Enabled = false
+			RunService.Heartbeat:Wait()
+		end
+
+		local ok = pcall(function()
+			VirtualInputManager:SendMouseButtonEvent(point.X + inset.X, point.Y + inset.Y, 0, true, game, 1)
+			RunService.Heartbeat:Wait()
+			VirtualInputManager:SendMouseButtonEvent(point.X + inset.X, point.Y + inset.Y, 0, false, game, 1)
+			RunService.Heartbeat:Wait()
+		end)
+
+		if covered then
+			ScreenGui.Enabled = true
+		end
+
+		return ok
+	end
+
+	-- done: how to see that it worked, normally something looks different
+	local function claimOne(offer, done)
+		local card, label = offer.card, offer.label
+		local before, calm = look(card), false
+		local buttons = {}
+
+		for _ = 1, 3 do
+			task.wait(0.1)
+			calm = calm or look(card) ~= before
+		end
+
+		before = look(card, calm)
+
+		local function put(button)
+			local name = button and letters(button.Name .. " " .. textOf(button)) or ""
+
+			-- never the one that closes the page
+			if button and button:IsA("GuiButton") and shown(button) and not string.find(name, "close") and textOf(button) ~= "x" and not table.find(buttons, button) and #buttons < 6 then
+				table.insert(buttons, button)
+			end
+		end
+
+		-- the text itself or what it is in, what is next to it, then the rest of the card
+		local at = label
+
+		while at and at ~= card.Parent and at:IsA("GuiObject") do
+			put(at)
+			at = at.Parent
+		end
+
+		for _, frame in ipairs({ label, label.Parent, card }) do
+			for _, object in ipairs(frame:GetDescendants()) do
+				put(object)
+			end
+		end
+
+		local changed = done or function()
+			return not card:IsDescendantOf(screen) or look(card, calm) ~= before
+		end
+
+		for _, button in ipairs(buttons) do
+			press(button)
+
+			if wait(changed, 0.8) then
+				return true
+			end
+		end
+
+		local ok, clicked = pcall(click, buttons[1] or label)
+		table.insert(report, "clicked " .. label.Name .. ": " .. tostring(clicked))
+		return ok and clicked and wait(changed, 0.8) or false
+	end
+
+	local function claimAll()
+		for _ = 1, 210 do
+			local next = nil
+
+			for _, offer in ipairs(offers()) do
+				if not tried[offer.name] then
+					next = offer
+					break
+				end
+			end
+
+			if not next or misses >= 3 then
+				break
+			end
+
+			tried[next.name] = true
+
+			if claimOne(next) then
+				claimed += 1
+				misses = 0
+			else
+				misses += 1
+			end
+
+			task.wait(0.3)
+		end
+	end
+
+	-- the list of the pictures
+	local function listOf()
+		local at = page()
+		local around = at and at:FindFirstAncestorWhichIsA("ScrollingFrame")
+
+		if around then
+			return around
+		end
+
+		local root, best = pageRoot(), nil
+
+		for _, object in ipairs(root and root:GetDescendants() or {}) do
+			if object:IsA("ScrollingFrame") and shown(object) and (not best or #object:GetDescendants() > #best:GetDescendants()) then
+				best = object
+			end
+		end
+
+		return best or root
+	end
+
+	-- the pictures of the combos: many buttons of one size
+	local function cellsOf(list)
+		local sizes, best = {}, nil
+
+		for _, object in ipairs(list:GetDescendants()) do
+			if object:IsA("GuiButton") and shown(object) then
+				local size = object.AbsoluteSize
+				local key = math.floor(size.X / 6 + 0.5) .. "," .. math.floor(size.Y / 6 + 0.5)
+				sizes[key] = sizes[key] or {}
+				table.insert(sizes[key], object)
+				best = (not best or #sizes[key] > #best) and sizes[key] or best
+			end
+		end
+
+		return best and #best >= 8 and best or {}
+	end
+
+	local alerts = { "alert", "notif", "exclam", "unclaimed", "attention", "reddot", "indicator" }
+	local markName = nil
+
+	-- the button of the combo that a "!" belongs to
+	local function cellOf(mark)
+		local at = mark
+
+		for _ = 1, 5 do
+			if not at or not at:IsA("GuiObject") or at:IsA("ScrollingFrame") then
+				return nil
+			elseif at:IsA("GuiButton") then
+				return at
+			end
+
+			local button = nil
+
+			for _, object in ipairs(at:GetDescendants()) do
+				-- a button of more than one combo is around here
+				if object:IsA("GuiButton") and object.AbsoluteSize.X > mark.AbsoluteSize.X then
+					if button and not object:IsDescendantOf(button) then
+						return nil
+					end
+
+					button = button or object
+				end
+			end
+
+			if button then
+				return button
+			end
+
+			at = at.Parent
+		end
+	end
+
+	-- the buttons of all combos with a red "!"
+	local function marked(list)
+		local byText, byName, byGuess = {}, {}, {}
+
+		local function put(into, object)
+			local cell = cellOf(object)
+
+			if cell and not table.find(into, cell) then
+				table.insert(into, cell)
+			end
+		end
+
+		for _, object in ipairs(list:GetDescendants()) do
+			if object:IsA("GuiObject") and shown(object) then
+				local name = letters(object.Name)
+
+				if textOf(object) == "!" then
+					put(byText, object)
+				elseif markName and object.Name == markName and not object:IsA("GuiButton") then
+					put(byGuess, object)
+				elseif textOf(object) == "" and not object:IsA("GuiButton") then
+					for _, word in ipairs(alerts) do
+						if string.find(name, word, 1, true) then
+							put(byName, object)
+							break
+						end
+					end
+				end
+			end
+		end
+
+		-- something that nearly all of them have is no sign of a reward
+		local usual = #byName > 0 and #byName > #cellsOf(list) * 0.7
+		return #byText > 0 and byText or #byName > 0 and not usual and byName or byGuess
+	end
+
+	-- the "!" has another name: something small in the upper right corner that only some combos have, always at the
+	-- same place
+	local function guessMark(list)
+		local cells = cellsOf(list)
+		local kinds = {}
+
+		for _, cell in ipairs(cells) do
+			local around = cell.Parent
+
+			-- the button can be next to the pictures, in a frame of the same size
+			if #cell:GetDescendants() > 0 or not around:IsA("GuiObject") or around.AbsoluteSize.X > cell.AbsoluteSize.X * 1.2 or around.AbsoluteSize.Y > cell.AbsoluteSize.Y * 1.2 then
+				around = cell
+			end
+
+			for _, object in ipairs(around:GetDescendants()) do
+				if object:IsA("GuiObject") and object ~= cell and shown(object) then
+					local size = object.AbsoluteSize
+					local x = (object.AbsolutePosition.X + size.X / 2 - cell.AbsolutePosition.X) / math.max(cell.AbsoluteSize.X, 1)
+					local y = (object.AbsolutePosition.Y + size.Y / 2 - cell.AbsolutePosition.Y) / math.max(cell.AbsoluteSize.Y, 1)
+					local kind = kinds[object.Name] or { count = 0, x1 = 9, x2 = -9, y1 = 9, y2 = -9, small = true }
+					kinds[object.Name] = kind
+					kind.count += 1
+					kind.x1, kind.x2, kind.y1, kind.y2 = math.min(kind.x1, x), math.max(kind.x2, x), math.min(kind.y1, y), math.max(kind.y2, y)
+					kind.small = kind.small and size.X < cell.AbsoluteSize.X * 0.45
+				end
+			end
+		end
+
+		local best = nil
+
+		for name, kind in pairs(kinds) do
+			if kind.small and kind.x1 > 0.55 and kind.y2 < 0.45 and kind.x2 - kind.x1 < 0.1 and kind.y2 - kind.y1 < 0.1 and kind.count < #cells * 0.7 and (not best or kind.count > kinds[best].count) then
+				best = name
+			end
+		end
+
+		return best
+	end
+
+	-- the part that shows more about one combo
+	local function details()
+		local root = pageRoot()
+
+		for _, object in ipairs(root and root:GetDescendants() or {}) do
+			local text = textOf(object)
+
+			if (string.find(text, "hive bonus", 1, true) or letters(text) == "discoveryreward") and shown(object) then
+				return object
+			end
+		end
+	end
+
+	-- what the part that is open says
+	local function openText()
+		local at = details()
+		local card = at and (cardOf(at) or at.Parent)
+		return card and nameOf(card) or ""
+	end
+
+	local function mouse(cell)
+		return click(cell)
+	end
+
+	-- ways to press the picture of a combo. The one that worked last comes first
+	local ways = {
+		{ name = "click", press = function(cell)
+			if listeners(cell, "MouseButton1Click") == 0 and listeners(cell, "Activated") + listeners(cell, "MouseButton1Down") + listeners(cell, "MouseButton1Up") > 0 then
+				return false
+			end
+
+			input:pressButton(cell)
+			return true
+		end },
+		{ name = "activated", press = function(cell)
+			if listeners(cell, "Activated") == 0 then
+				return false
+			end
+
+			input:pressButton(cell, nil, nil, true)
+			return true
+		end },
+		{ name = "down and up", press = function(cell)
+			if listeners(cell, "MouseButton1Down") + listeners(cell, "MouseButton1Up") == 0 then
+				return false
+			end
+
+			secureCall(firesignal, cell.MouseButton1Down, 0, 0)
+			RunService.Heartbeat:Wait()
+			secureCall(firesignal, cell.MouseButton1Up, 0, 0)
+			return true
+		end },
+		{ name = "mouse", press = mouse },
+		-- the first one may only have closed it
+		{ name = "mouse again", press = mouse },
+	}
+
+	-- presses it until it worked
+	local function tap(cell, worked, seconds)
+		for i, way in ipairs(ways) do
+			if not cell:IsDescendantOf(screen) then
+				break
+			end
+
+			local ok, pressed = pcall(way.press, cell)
+
+			if ok and pressed and wait(worked, seconds) then
+				table.remove(ways, i)
+				table.insert(ways, 1, way)
+				return true
+			end
+		end
+
+		return worked()
+	end
+
+	-- the button at the top that opens the menu the page is in
+	local function findTab()
+		local tabs = menus:FindFirstChild("ChildTabs")
+		local names = {}
+		local found = nil
+
+		for _, object in ipairs(tabs and tabs:GetChildren() or {}) do
+			local name = letters(object.Name)
+			table.insert(names, object.Name)
+
+			if string.find(name, "^bees?") and not string.find(name, "beequip") then
+				found = object:IsA("GuiButton") and object or object:FindFirstChildWhichIsA("GuiButton", true)
+			end
+		end
+
+		return found, names
+	end
+
+	-- closes the page and opens it again, to see what it shows then
+	local function reopen()
+		local at = findTab()
+
+		if not at then
+			return
+		end
+
+		press(at)
+
+		wait(function()
+			return not page()
+		end, 2)
+
+		press(at)
+
+		wait(function()
+			return entry() or page()
+		end, 4)
+
+		local button = not page() and entry()
+
+		if button then
+			press(button)
+		end
+
+		return wait(page, 3)
+	end
+
+	-- what a part of the page is made of, to find out what is different from what we expect
+	local function describe(root, limit)
+		local count = 0
+
+		for _, object in ipairs(root:GetDescendants()) do
+			if object:IsA("GuiObject") and count < limit then
+				count += 1
+				local depth, at = 0, object
+
+				while at and at ~= root do
+					depth += 1
+					at = at.Parent
+				end
+
+				local signals = ""
+
+				for _, signal in ipairs({ "MouseButton1Click", "Activated", "MouseButton1Down", "InputBegan", "InputEnded" }) do
+					local amount = (object:IsA("GuiButton") or string.find(signal, "Input")) and listeners(object, signal) or 0
+					signals ..= amount > 0 and " " .. signal .. "=" .. amount or ""
+				end
+
+				local picture = (object:IsA("ImageLabel") or object:IsA("ImageButton")) and " " .. string.gsub(tostring(object.Image), "%D", "") or ""
+				local size = string.format(" %.0fx%.0f", object.AbsoluteSize.X, object.AbsoluteSize.Y)
+				table.insert(report, string.rep(" ", depth) .. object.ClassName .. " " .. object.Name .. (object.Visible and "" or " hidden") .. (textOf(object) ~= "" and ' "' .. string.sub(textOf(object), 1, 50) .. '"' or "") .. picture .. size .. signals)
+			end
+		end
+	end
+
+	-- all combos with a "!": presses them until the "!" is gone. Returns how many still have one
+	local function claimMarked(list)
+		local seenCells = {}
+		local described, reopened = false, false
+
+		-- byCard: there is a button in the part that opens. late: the "!" stays until the page is opened again
+		local byCard, late = false, false
+		local earlier, total = claimed, #marked(list)
+
+		-- the combos with a "!" now, or nil while the page is made anew
+		local function marks()
+			if not list or not list:IsDescendantOf(screen) or not shown(list) then
+				list = page() and listOf()
+			end
+
+			return list and shown(list) and #cellsOf(list) > 0 and marked(list) or nil
+		end
+
+		for _ = 1, 210 do
+			local cells = wait(marks, 2) or {}
+			local count, cell = #cells, nil
+
+			for _, other in ipairs(cells) do
+				if not seenCells[other] then
+					cell = other
+					break
+				end
+			end
+
+			if not cell or misses >= 3 then
+				break
+			end
+
+			seenCells[cell] = true
+
+			local data, before = state.comboData(), openText()
+
+			-- the list can be made anew after a press, so that all are away for a moment
+			local function gone()
+				if state.comboData() ~= data then
+					return true
+				end
+
+				local now = marks()
+
+				if not now or #now >= count then
+					return false
+				end
+
+				task.wait(0.3)
+				now = marks()
+				return now and #now < count
+			end
+
+			local function opened()
+				local text = openText()
+				return text ~= "" and text ~= before or gone()
+			end
+
+			local got = tap(cell, (byCard or late) and opened or gone, 1.5)
+
+			if byCard or late then
+				got = gone()
+			elseif not got and openText() == "" then
+				tap(cell, opened, 1)
+			end
+
+			if not described then
+				described = true
+				local at = details()
+
+				if at then
+					table.insert(report, "opened " .. cell.Name .. ":")
+					describe(cardOf(at) or at.Parent, 45)
+				end
+			end
+
+			local offered = false
+
+			for i = 1, got and 0 or 3 do
+				local offer = offers()[i]
+
+				if not offer then
+					break
+				end
+
+				local claim = string.find(textOf(offer.label), "claim") ~= nil
+				offered = offered or claim
+
+				got = claimOne(offer, function()
+					if gone() then
+						return true
+					elseif not claim then
+						return false
+					end
+
+					-- or there is nothing to claim here any more, and the "!" stays until the page is opened again
+					for _, other in ipairs(offers()) do
+						if string.find(textOf(other.label), "claim") then
+							return false
+						end
+					end
+
+					return true
+				end)
+
+				if got then
+					byCard = true
+					break
+				end
+			end
+
+			-- it may only not show it yet
+			if late then
+				got = true
+			elseif not got and not reopened then
+				reopened = true
+				reopen()
+				local now = wait(marks, 2)
+
+				if now and #now < count then
+					got, late = true, true
+				end
+			end
+
+			if got then
+				claimed += 1
+				misses = 0
+
+				if claimed == 1 then
+					table.insert(report, "claimed " .. cell.Name .. " by " .. (byCard and "its button" or ways[1].name))
+				end
+			else
+				misses += 1
+				table.insert(report, "could not claim " .. cell.Name .. (offered and ", it has a button" or ", no button for it"))
+			end
+
+			task.wait(0.2)
+		end
+
+		-- how many really are gone
+		if late then
+			reopen()
+			local now = wait(marks, 3)
+			claimed = earlier + math.max(0, total - #(now or {}))
+		end
+
+		return #(marks() or {})
+	end
+
+	-- no "!" was found: presses all of them, and claims where there is a button for it
+	local function claimEvery(list)
+		local data = state.comboData()
+
+		for i, cell in ipairs(cellsOf(list)) do
+			if misses >= 3 or not cell:IsDescendantOf(screen) then
+				break
+			end
+
+			if i == 1 then
+				local before = openText()
+
+				-- finds out how
+				tap(cell, function()
+					return openText() ~= before
+				end, 1)
+			else
+				pcall(ways[1].press, cell)
+				task.wait(0.15)
+			end
+
+			local now = state.comboData()
+
+			if now ~= data then
+				data = now
+				claimed += 1
+			end
+
+			local offer = offers()[1]
+
+			if offer and string.find(textOf(offer.label), "claim") then
+				if claimOne(offer) then
+					claimed += 1
+					misses = 0
+				else
+					misses += 1
+				end
+			end
+		end
+	end
+
+	if not menus then
+		table.insert(report, "no Menus in the ScreenGui")
+		return claimed, progress, report, -1
+	end
+
+	local tab = nil
+	local button = nil
+
+	if not page() then
+		button = entry()
+
+		if not button then
+			local names
+			tab, names = findTab()
+			table.insert(report, "tabs: " .. table.concat(names, ", "))
+
+			if tab then
+				press(tab)
+
+				-- it can still have the page of the combos open
+				wait(function()
+					return entry() or page()
+				end, 4)
+
+				button = not page() and entry() or nil
+			end
+		end
+
+		if button then
+			press(button)
+			wait(page, 3)
+		end
+	end
+
+	local first = page()
+	table.insert(report, "tab " .. tostring(tab and tab.Name) .. ", Hive Combos button " .. tostring(button and button.Name) .. ", page " .. tostring(first ~= nil))
+
+	local grid = first and listOf()
+	local cells = grid and cellsOf(grid) or {}
+	local bonuses, left = 0, 0
+
+	for _, object in ipairs(grid and grid:GetDescendants() or {}) do
+		bonuses += string.find(textOf(object), "hive bonus", 1, true) and 1 or 0
+	end
+
+	-- in a list, everything about all of them is there already
+	if #cells > 0 and bonuses < #cells / 3 then
+		local ok, err = pcall(function()
+			-- the pictures can still be on their way
+			wait(function()
+				return #marked(grid) > 0
+			end, 1.5)
+
+			if #marked(grid) == 0 then
+				markName = guessMark(grid)
+			end
+
+			local marks = marked(grid)
+			table.insert(report, #cells .. " pictures, with a mark " .. #marks .. (markName and ", guessed " .. markName or ""))
+
+			for i, cell in ipairs({ marks[1] or cells[1], cells[#cells] }) do
+				table.insert(report, "picture " .. i .. ": " .. cell.ClassName .. " " .. cell.Name)
+				describe(#cell:GetDescendants() == 0 and cell.Parent ~= grid and cell.Parent or cell, 25)
+			end
+
+			if #marks > 0 then
+				left = claimMarked(grid)
+			end
+
+			-- a wrong guess, or none
+			if all and claimed == 0 and (#marks == 0 or markName) then
+				misses, left = 0, 0
+				grid = page() and listOf() or grid
+				claimEvery(grid)
+			end
+		end)
+
+		if not ok then
+			table.insert(report, "error: " .. tostring(err))
+		end
+
+	elseif first then
+		local ok, err = pcall(function()
+			claimAll()
+			local list = first:IsDescendantOf(screen) and first:FindFirstAncestorWhichIsA("ScrollingFrame")
+
+			-- long lists are often only made while scrolling
+			if list then
+				local size, still = #list:GetDescendants(), 0
+				local text = nameOf(list)
+
+				for step = 1, 250 do
+					local y = step * list.AbsoluteWindowSize.Y * 0.8
+
+					if misses >= 3 or still >= 3 or not list:IsDescendantOf(screen) or y > list.AbsoluteCanvasSize.Y then
+						break
+					end
+
+					list.CanvasPosition = Vector2.new(0, y)
+					task.wait(0.1)
+					claimAll()
+					local newSize, newText = #list:GetDescendants(), nameOf(list)
+					still = newSize == size and newText == text and still + 1 or 0
+					size, text = newSize, newText
+				end
+
+				if list:IsDescendantOf(screen) then
+					list.CanvasPosition = Vector2.new(0, 0)
+					task.wait(0.1)
+				end
+			end
+		end)
+
+		if not ok then
+			table.insert(report, "error: " .. tostring(err))
+		end
+
+		-- one combo of each kind
+		local kinds, total = {}, 0
+		local root = pageRoot()
+
+		for _, object in ipairs(root and root:GetDescendants() or {}) do
+			local text = textOf(object)
+
+			if total < 3 and (string.find(text, "hive bonus", 1, true) or string.find(text, "claim")) and shown(object) then
+				local card, words = object, ""
+
+				-- as much as belongs to one combo
+				for _ = 1, 7 do
+					local around = card.Parent
+
+					if not around or not around:IsA("GuiObject") or around == root or around:IsA("ScrollingFrame") then
+						break
+					end
+
+					local all = nameOf(around)
+					local _, unknown = string.gsub(all, "undiscovered", "")
+					local _, bonus = string.gsub(all, "hive bonus", "")
+
+					if unknown > 1 or bonus > 10 then
+						break
+					end
+
+					card, words = around, all
+				end
+
+				local kind = string.find(words, "undiscovered", 1, true) and "undiscovered" or string.find(text, "claim") and "claim" or "discovered"
+
+				if not kinds[kind] then
+					kinds[kind] = true
+					total += 1
+					table.insert(report, "combo, " .. kind .. ":")
+					describe(card, 40)
+				end
+			end
+		end
+	end
+
+	-- everything that can be pressed or tells about rewards
+	local texts = 0
+
+	for _, object in ipairs(menus:GetDescendants()) do
+		local text = textOf(object)
+
+		if texts < 60 and text ~= "" and #text < 60 and shown(object) and not table.find(report, text) and (object:IsA("GuiButton") or string.find(text, "discover") or string.find(text, "claim") or string.find(text, "reward") or string.find(text, "combo")) then
+			texts += 1
+			table.insert(report, text)
+		end
+	end
+
+	-- closed again
+	if tab then
+		press(tab)
+	end
+
+	return claimed, progress, report, first and left or -1
 end
 
 -- looks for combos in the hive. Returns those that are active, those with one bee missing,
@@ -68273,6 +70210,49 @@ connections:Add("antiafk", localPlayer.Idled:Connect(function()
 	VirtualUser:Button2Up(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
 end))
 
+-- tokens, planters, patterns and fights: jump over low things in the way. The ways between places do that themselves
+threads:Add("hop", function()
+	local way = state.way
+	local order, ordered = nil, 0
+	local spot, since = nil, 0
+	local place, hops = nil, 0
+
+	while task.wait(0.1) and cfg do
+		local character = localPlayer.Character
+		local humanoid = character and character:FindFirstChild("Humanoid")
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		local clock = os.clock()
+
+		if not humanoid or not root or humanoid.Health == 0 or not cfg.autofarm.enabled or state.stop or state.snailSaved or next(tracked.commando) or clock - way.walking < 0.5 or not threads:Get("Autofarm") then
+			spot = nil
+			continue
+		end
+
+		local point, position = humanoid.WalkToPoint, root.Position
+
+		if not order or (point - order).Magnitude > 0.1 then
+			order, ordered = point, clock
+		end
+
+		if place and (Vector3.new(position.X, place.Y, position.Z) - place).Magnitude > 4 then
+			place, hops = nil, 0
+		end
+
+		if not spot or (position - spot).Magnitude > 0.5 then
+			-- still on the way, also when it is the same spot as before
+			if spot then
+				ordered = clock
+			end
+
+			spot, since = position, clock
+		elseif clock - since > 0.3 and clock - ordered < 8 and hops < 3 and distanceTo(point, true) > 5 and humanoid.FloorMaterial ~= Enum.Material.Air and way.ahead(point) == "low" then
+			place, hops = position, hops + 1
+			since = clock
+			disableJumpRequests()
+		end
+	end
+end)
+
 threads:Add("antistuck", function()
 	local position2 = nil
 
@@ -68672,6 +70652,10 @@ do
 				end, "autofarm", "farmblooms")
 
 				farmFolder.AddSwitch("Farm Petals", nil, "autofarm", "farmpetals")
+
+				farmFolder.AddSwitch("Keep Haste", nil, "autofarm", "keephaste", { Tooltip = "Goes for Haste tokens first while there are\nfewer stacks than below, and before the\nHaste we have runs out" })
+				farmFolder.AddSlider("Haste Stacks To Keep", nil, 1, 12, "autofarm", "hastestacks", { Left = true })
+
 				farmFolder.AddSwitch("Farm Bubbles", nil, "autofarm", "farmbubbles")
 				farmFolder.AddSwitch("Farm Coconuts", nil, "autofarm", "farmcoconuts")
 				farmFolder.AddSwitch("Farm Combo Coconuts", nil, "autofarm", "farmcombococonuts", { Tooltip = "Maximum Combo 0 = No Limit" })
@@ -70780,6 +72764,211 @@ which bees and get all 3 targets if
 					end
 				end, "hive", "combocheck", { Tooltip = "Looks at your hive every 30 seconds and tells\nwhen a combo starts or stops being active.\nIt only reads, no bee is moved" })
 
+				local claimedNames, lastProgress, claimReport, claiming = nil, nil, {}, false
+				local left, tries = 0, 0
+				local pending, quiet, scanAt, nextLook, lastData = false, 0, 0, 0, nil
+
+				-- idle: how often it looked for nothing. busy: since when another menu is open
+				local idle, lastLook, busy, kept = 0, 0, nil, 0
+
+				local function menuOpen()
+					local menus = localPlayer.PlayerGui.ScreenGui:FindFirstChild("Menus")
+					local pages = menus and menus:FindFirstChild("Children")
+
+					for _, page in ipairs(pages and pages:GetChildren() or {}) do
+						local content = page:IsA("GuiObject") and page.Visible and page.AbsolutePosition.X + page.AbsoluteSize.X > 5 and page:FindFirstChild("Content")
+
+						-- closed pages can be visible too, but there is nothing in them
+						if content and content.Visible and content:FindFirstChildWhichIsA("GuiObject") then
+							return true
+						end
+					end
+
+					return false
+				end
+
+				-- the menu is only opened when something changed, not all the time
+				local function claim(byHand)
+					if claiming then
+						return
+					end
+
+					claiming = true
+
+					local ok, err = pcall(function()
+						local count, progress = state.claimCombos(false)
+						local data = state.comboData()
+						local fresh = byHand or claimedNames == nil or pending or progress ~= lastProgress or data ~= lastData
+						local found, active = false, nil
+
+						if fresh or os.clock() >= scanAt then
+							scanAt = os.clock() + 30
+							found, active = pcall(state.findCombos)
+						end
+
+						for _, item in ipairs(found and active or {}) do
+							if claimedNames and not claimedNames[item.combo.name] then
+								fresh, idle = true, 0
+							end
+						end
+
+						-- the page did not open or some could not be claimed: a few more times, but not forever.
+						-- And from time to time when the game does not tell about new ones
+						local again = not fresh and os.clock() >= nextLook and (left ~= 0 and tries < 3 or progress == "" and data == "")
+
+						-- not all the time when something keeps changing but there is nothing to claim
+						if not byHand and idle > 2 and os.clock() - lastLook < math.min(pending and 60 or 600, 15 * 2 ^ (idle - 1)) then
+							fresh, again = false, false
+						end
+
+						-- and not while you are using a menu, for up to a minute
+						if (fresh or again) and not byHand and menuOpen() then
+							busy = busy or os.clock()
+
+							if os.clock() - busy < 60 then
+								scanAt = 0
+								kept += count
+								return
+							end
+						end
+
+						busy = nil
+						count += kept
+						kept = 0
+
+						if fresh then
+							tries = 0
+						elseif again then
+							fresh = true
+							tries += 1
+						end
+
+						if fresh then
+							local more
+							pending = false
+							more, progress, claimReport, left = state.claimCombos(true, byHand)
+							count += more
+							idle = count > 0 and 0 or byHand and idle or idle + 1
+							lastLook = os.clock()
+							claimedNames = claimedNames or {}
+
+							for _, item in ipairs(found and active or {}) do
+								claimedNames[item.combo.name] = true
+							end
+
+							-- the game saves it a moment later
+							if count > 0 then
+								task.wait(2)
+								local more, now = state.claimCombos(false)
+								count += more
+								progress = now
+							end
+
+							local blind = left == 0 and progress == "" and state.comboData() == ""
+							nextLook = os.clock() + (blind and 600 or 30)
+							quiet = os.clock() + 3
+							lastData = state.comboData()
+							lastProgress = progress
+						end
+
+						if count > 0 then
+							logger.log("Hive Combos: claimed", count, "rewards")
+							ui.Notify("Hive Combos", "Claimed " .. count .. (count == 1 and " reward" or " rewards"))
+						elseif byHand and left < 0 then
+							ui.Notify("Hive Combos", "The Hive Combos page did not open, press\nCopy Claim Info and send it")
+						elseif byHand and left > 0 then
+							ui.Notify("Hive Combos", "Could not claim " .. left .. (left == 1 and " reward" or " rewards") .. ", press\nCopy Claim Info and send it")
+						elseif byHand then
+							ui.Notify("Hive Combos", "Nothing to claim was found. If there is something,\npress Copy Claim Info and send it")
+						end
+					end)
+
+					claiming = false
+
+					if not ok then
+						left, nextLook = -1, os.clock() + 30
+						logger.warn("Hive Combos: could not claim:", err)
+						claimReport = { "error: " .. tostring(err) }
+						claimedNames = claimedNames or {}
+
+						if byHand then
+							ui.Notify("Hive Combos", "Could not claim, press Copy Claim Info and send it")
+						end
+					end
+				end
+
+				comboFolder.AddSwitch("Auto Claim Discoveries", function(n)
+					if n and not threads:Get("comboclaim") then
+						idle, tries = 0, 0
+						local alerts = localPlayer.PlayerGui.ScreenGui:FindFirstChild("Alerts")
+
+						-- the game says when a combo is discovered
+						if alerts then
+							connections:Add("comboalert", alerts.ChildAdded:Connect(function(child)
+								RunService.Heartbeat:Wait()
+								local ok, text = pcall(function()
+									return string.lower(child.Text)
+								end)
+
+								-- not what it says about the rewards we just claimed
+								if ok and not claiming and os.clock() > quiet and string.find(text, "combo", 1, true) and (string.find(text, "hive", 1, true) or string.find(text, "discover", 1, true)) then
+									pending = true
+								end
+							end))
+						end
+
+						threads:Add("comboclaim", function()
+							task.wait(5)
+
+							while task.wait(5) and cfg do
+								if state.hive then
+									claim()
+								end
+							end
+						end)
+					elseif not n then
+						connections:Cancel("comboalert")
+						threads:Cancel("comboclaim")
+						claiming = false
+					end
+				end, "hive", "comboclaim", { Tooltip = "Claims the rewards of all Hive Combos with a\nred ! and of the Hive Combo badge by itself,\nafter starting and when you discover one.\nOpens the Hive Combos page for a moment" })
+
+				comboFolder.AddButton("Claim Now", function()
+					task.spawn(claim, true)
+				end, 86)
+
+				comboFolder.AddButton("Copy Claim Info", function()
+					task.spawn(function()
+						-- looks at the page now, whatever was seen before
+						claim(true)
+						local text = "Version " .. tostring(thisCopy.name) .. "\nBadge: " .. tostring(lastProgress) .. "\n" .. table.concat(claimReport, "\n")
+
+						for _, object in ipairs(ReplicatedStorage:GetDescendants()) do
+							if string.find(string.lower(object.Name), "hive ?combo") then
+								text ..= "\n" .. object.ClassName .. " " .. object:GetFullName()
+							end
+						end
+
+						for key, value in pairs(gameApi:Cache() or {}) do
+							if string.find(string.lower(tostring(key)), "combo") then
+								local ok, json = pcall(HttpService.JSONEncode, HttpService, value)
+								text ..= "\ndata " .. tostring(key) .. " " .. string.sub(ok and json or tostring(value), 1, 600)
+							end
+						end
+
+						local copy = setclipboard or toclipboard
+
+						if copy and pcall(copy, text) then
+							ui.Notify("Hive Combos", "Copied, paste it wherever you want to send it")
+						elseif pcall(writefile, "atlas/claim-info.txt", text) then
+							ui.Notify("Hive Combos", "Saved as atlas/claim-info.txt")
+						else
+							logger.log(text)
+							ui.Notify("Hive Combos", "Your executor can't copy, see the console")
+						end
+					end)
+				end, 120)
+
 				comboFolder.Toggle(true, true)
 			end
 
@@ -71945,6 +74134,12 @@ more accurate dodging]],
 						end
 					end
 				end, "webhook", "questdone2", { Hook = true })
+
+				webhookFolder.AddSwitch("Send Quest Progress", function(enabled)
+					discord.WatchQuests(enabled)
+				end, "webhook", "questprogress", {
+					Tooltip = "Shows how much every quest went up since the last message.\nUses Webhook Interval, sends nothing when no quest moved.",
+				})
 
 				webhookFolder.AddSwitch("Send Digital Bee Drives", nil, "webhook", "drives")
 				webhookFolder.AddSwitch("Send Dapper Bear Shop", nil, "webhook", "dappershop")
@@ -73265,7 +75460,7 @@ end
 startAtlas = function()
 	-- year, month, day, number of the update that day. Raise it with every update: when several copies
 	-- are started, the one with the highest number stays
-	local thisCopy = { build = 26122603 }
+	local thisCopy = { build = 26122801 }
 
 	thisCopy.tell = function(message)
 		warn("Atlas: " .. message)
