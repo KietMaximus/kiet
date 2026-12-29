@@ -165,6 +165,7 @@ local cfg = {
 		cannon = false,
 		cannonintro = false,
 		decorintro = false,
+		textureintro = false,
 		preciseintro = false,
 		-- pictures of tokens that were learned from the quests, as "rage=1,bomb=2"
 		tokenpictures = "",
@@ -76871,10 +76872,35 @@ Are you sure you want to enable it?]])
 						cfg.antilag.textures = n
 						saveConfig()
 					else
-						local L = workspace.Toys["Sticker Printer"].StickerPrinterModel
-						local y = workspace.Toys["Sticker Stack"].StackModel
-						local o = workspace:FindFirstChild("Collectibles")
-						local Z = workspace.Particles
+						-- these keep their pictures. One that is missing must not stop the switch from being saved
+						local keep = {}
+
+						for _, path in ipairs({
+							{ "Toys", "Sticker Printer", "StickerPrinterModel" },
+							{ "Toys", "Sticker Stack", "StackModel" },
+							{ "Collectibles" },
+						}) do
+							local object = workspace
+
+							for _, name in ipairs(path) do
+								object = object and object:FindFirstChild(name)
+							end
+
+							table.insert(keep, object)
+						end
+
+						table.insert(keep, state.hive or nil)
+						local Z = workspace:FindFirstChild("Particles")
+
+						local function isKept(object)
+							for _, parent in ipairs(keep) do
+								if object:IsDescendantOf(parent) then
+									return true
+								end
+							end
+
+							return false
+						end
 
 						for p, p in ipairs(workspace:GetDescendants()) do
 							local P = p.ClassName
@@ -76886,9 +76912,9 @@ Are you sure you want to enable it?]])
 									p.Material = Enum.Material.Plastic
 									p.Reflectance = 0
 								end
-							elseif (P == "Decal" or P == "Texture") and p.Texture ~= "rbxassetid://3581259086" and not p:IsDescendantOf(L) and not p:IsDescendantOf(y) and (not state.hive or not p:IsDescendantOf(state.hive)) and (not o or not p:IsDescendantOf(o)) and not p:IsDescendantOf(Z) then
+							elseif (P == "Decal" or P == "Texture") and p.Texture ~= "rbxassetid://3581259086" and not isKept(p) and not (Z and p:IsDescendantOf(Z)) then
 								p:Destroy()
-							elseif P == "ParticleEmitter" and p.Name ~= "PuffshroomSpores" and not p:IsDescendantOf(Z) then
+							elseif P == "ParticleEmitter" and p.Name ~= "PuffshroomSpores" and not (Z and p:IsDescendantOf(Z)) then
 								p:Destroy()
 							end
 						end
@@ -76902,6 +76928,12 @@ Are you sure you want to enable it?]])
 				if not cfg.vars.decorintro then
 					cfg.vars.decorintro = true
 					cfg.antilag.decorations = false
+					saveConfig()
+				end
+
+				if not cfg.vars.textureintro then
+					cfg.vars.textureintro = true
+					cfg.antilag.textures = false
 					saveConfig()
 				end
 
@@ -77478,7 +77510,7 @@ end
 startAtlas = function()
 	-- year, month, day, number of the update that day. Raise it with every update: when several copies
 	-- are started, the one with the highest number stays
-	local thisCopy = { build = 26122902 }
+	local thisCopy = { build = 26122903 }
 
 	thisCopy.tell = function(message)
 		warn("Atlas: " .. message)
