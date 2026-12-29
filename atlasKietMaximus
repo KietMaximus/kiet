@@ -166,6 +166,8 @@ local cfg = {
 		cannonintro = false,
 		decorintro = false,
 		preciseintro = false,
+		-- pictures of tokens that were learned from the quests, as "rage=1,bomb=2"
+		tokenpictures = "",
 	},
 	autofarm = {
 		enabled = false,
@@ -237,6 +239,8 @@ local cfg = {
 		mobs = true,
 		ants = false,
 		ragetokens = true,
+		-- goes first for all tokens and items that the active quests still need
+		questtokens = true,
 		puffshrooms = true,
 		dupedtokens = false,
 		windshrine = false,
@@ -686,6 +690,8 @@ local cfg = {
 		rarity3 = false,
 		plant = false,
 		collect = true,
+		-- items that are picked up first when a sprout bursts
+		items = false,
 		plantday = false,
 		plantnight = false,
 		amount = false,
@@ -7110,7 +7116,7 @@ do
 
 	watchDupedTokens = function(enable)
 		if not enable or connections:Get("dupedtokens") then
-			if not enable and not cfg.autoquest.dupedtokens and not cfg.autofarm.farmdupedtokens and cfg.autofarm.farmsmiley == false then
+			if not enable and not cfg.autoquest.dupedtokens and not cfg.autofarm.farmdupedtokens and cfg.autofarm.farmsmiley == false and not state.questDuped then
 				connections:Cancel("dupedtokens")
 				connections:Cancel("dupedtokens2")
 				connections:Cancel("dupedtokens3")
@@ -7125,7 +7131,7 @@ do
 
 					task.spawn(function()
 						while task.wait(1) do
-							if not cfg or not (cfg.autofarm.farmdupedtokens or cfg.autofarm.farmsmiley ~= false or cfg.autoquest.dupedtokens) then
+							if not cfg or not (cfg.autofarm.farmdupedtokens or cfg.autofarm.farmsmiley ~= false or cfg.autoquest.dupedtokens or state.questDuped) then
 								break
 							end
 
@@ -7274,7 +7280,7 @@ do
 					if not cfg.beesmas.gummybeacon or not string.find(text, "Sights set on") then
 						local now, now2, text2, ticketAmount, stats, secondDiceField, time, firstDiceField
 
-						if not cfg.autoquest.dupedtokens or not string.find(text, "Science Bear") then
+						if not (cfg.autoquest.dupedtokens or state.questDuped) or not string.find(text, "Science Bear") then
 							if string.find(text, "The dice boosted") then
 								firstDiceField = findMatch(availableFields, text, true)
 
@@ -7411,7 +7417,7 @@ do
 					discord.Send("Collected Sticker", string.gsub(string.gsub(text, "%(Sent To Sticker Inbox%)", ""), "%(from Sprout%)", "") .. "\nTimestamp: <t:" .. os.time() .. ":R>")
 				end
 			end))
-		elseif not enable and not cfg.beesmas.gummybeacon and not cfg.autoquest.dupedtokens then
+		elseif not enable and not cfg.beesmas.gummybeacon and not cfg.autoquest.dupedtokens and not state.questDuped then
 			if not cfg.boosters.enabled2 and not cfg.webhook.stickers and not cfg.webhook.graph and not cfg.webhook.dashboard then
 				connections:Cancel("alert")
 			end
@@ -7437,7 +7443,7 @@ do
 
 	watchFlowers = function(enable)
 		if not enable or connections:Get("flowers") then
-			if not enable and not cfg.autofarm.farmleaves and not cfg.autoquest.ants then
+			if not enable and not cfg.autofarm.farmleaves and not cfg.autoquest.ants and not state.questLeaves then
 				connections:Cancel("flowers")
 				connections:Cancel("flowers2")
 			end
@@ -49124,6 +49130,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		local function dodging()
 			return state.dodge ~= nil and state.dodge()
 				or state.hasteOptions ~= nil and state.pickHaste(state.hasteOptions, state.targetKind, state.targetObject) ~= nil
+				or state.sproutOptions ~= nil and state.pickSproutItem(state.sproutOptions, state.targetObject) ~= nil
+				or state.questOptions ~= nil and state.pickQuestToken(state.questOptions, state.targetKind, state.targetObject) ~= nil
 		end
 
 		-- nil when the object has no usable position (an error here would stop the whole farm loop every second)
@@ -55300,6 +55308,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end
 			end
 
+			state.touchedToken(token)
 			tracked.tokenlink[token] = nil
 			tracked.tokens[token] = nil
 			return true
@@ -55388,13 +55397,998 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 		end
 
+		-- Prioritize Quest Tokens: while Auto Quest is on, goes first for all tokens and items that the active quests need
+		do
+			-- pictures of tokens. Those of items are also asked from the game, further down
+			local pictures = {
+				["Blue Boost"] = "1442863423",
+				["Red Boost"] = "1442859163",
+				Haste = "65867881",
+				Focus = "1629649299",
+				["Baby Love"] = "1472256444",
+				Melody = "253828517",
+				Inspire = "2000457501",
+				["Inflate Balloon"] = "8083436978",
+				["Surprise Party"] = "8083943936",
+				["Fuzz Bombs"] = "4889322534",
+				["Pollen Haze"] = "4889470194",
+				["Target Practice"] = "8173559749",
+				Inferno = "4519549299",
+				["Flame Fuel"] = "4528208186",
+				["Summon Frog"] = "4528414666",
+				Triangulate = "4519523935",
+				["Pollen Mark"] = "2499540966",
+				["Honey Mark"] = "2499514197",
+				["Mark Surge"] = "4528379338",
+				["Festive Mark"] = "6077288982",
+				["Festive Gift"] = "1874564120",
+				Tornado = "3582519526",
+				["Token Link"] = "1629547638",
+			}
+
+			-- some items have two
+			local items = {
+				Honey = { "1472135114", "1952683491" },
+				Treat = { "2028574353" },
+				["Sunflower Seed"] = { "1952682401" },
+				Strawberry = { "1952740625", "1952679735" },
+				Blueberry = { "2028453802", "1952680613" },
+				Pineapple = { "1952796032", "1952681305" },
+				Coconut = { "3012679515", "1952681863" },
+				Neonberry = { "6087992633" },
+				Bitterberry = { "6087985073" },
+				["Moon Charm"] = { "2306224708" },
+				Gumdrops = { "1838129169" },
+				["Royal Jelly"] = { "1471882621" },
+				Glue = { "2504978518" },
+				Oil = { "2545746569" },
+				Enzymes = { "2584584968" },
+				["Red Extract"] = { "2495935291" },
+				["Blue Extract"] = { "2495936060" },
+				["Tropical Drink"] = { "3835877932" },
+				["Field Dice"] = { "2863468407" },
+				["Jelly Beans"] = { "3080740120" },
+				["Micro-Converter"] = { "2863122826" },
+				Stinger = { "2314214749" },
+				Snowflake = { "6087969886" },
+				["Gingerbread Bear"] = { "6077173317" },
+			}
+
+			-- what sprouts drop, in the order of the menu. It only shows those whose picture is known
+			local sproutDrops = {
+				"Silver Egg", "Gold Egg", "Diamond Egg", "Mythic Egg", "Star Egg", "Gifted Silver Egg", "Gifted Gold Egg",
+				"Gifted Diamond Egg", "Gifted Mythic Egg", "Star Jelly", "Royal Jelly", "Ticket", "Star Treat", "Atomic Treat",
+				"Moon Charm", "Gumdrops", "Glitter", "Glue", "Oil", "Enzymes", "Red Extract", "Blue Extract", "Tropical Drink",
+				"Purple Potion", "Super Smoothie", "Magic Bean", "Cloud Vial", "Field Dice", "Smooth Dice", "Loaded Dice",
+				"Jelly Beans", "Micro-Converter", "Stinger", "Treat", "Sunflower Seed", "Strawberry", "Blueberry", "Pineapple",
+				"Coconut", "Neonberry", "Bitterberry", "Honey",
+			}
+
+			-- kinds that are made of several, and how many of those are known here. The others have to be learned
+			local groups = {
+				Boost = { "Red Boost", "Blue Boost" },
+				Mark = { "Pollen Mark", "Honey Mark", "Festive Mark" },
+				["Red Ability"] = { "Red Boost" },
+				["Blue Ability"] = { "Blue Boost" },
+				["White Ability"] = {},
+				["Colorless Ability"] = {},
+				Bomb = {},
+			}
+
+			-- abilities whose picture is not known here
+			local unknown = {
+				"Rage", "White Boost", "Buzz Bomb", "Buzz Bomb+", "Red Bomb", "Red Bomb+", "Blue Bomb", "Blue Bomb+",
+				"Red Pulse", "Blue Pulse", "Red Bomb Sync", "Blue Bomb Sync", "Pollen Mark+", "Honey Mark+", "Honey Gift",
+				"Honey Gift+", "Glitch", "Mind Hack", "Map Corruption", "Gumdrop Barrage", "Glob", "Beamstorm", "Fetch",
+				"Puppy Love", "Scratch", "Tabby Love", "Rain Cloud", "Impale", "Bear Morph",
+			}
+
+			-- Tokens that only count when they come from one of these can't be told by their picture, but none of them
+			-- drops abilities: then all tokens of items and honey are wanted
+			local sources = {
+				"planter", "sprout", "leaf", "leaves", "sparkle", "nymph", "totem", "stick bug", "honeystorm", "mondo", "windy",
+				"vicious", "meteor", "monster", "puffshroom", "dispenser",
+			}
+
+			-- label, icons = { [number] = true }, learn: there can be more pictures, single: one ability, item: an item,
+			-- any: made of all kinds of abilities
+			-- wide: "any" token, "ability", or "loot", everything that is no ability
+			local kinds = {}
+			-- what the quests need now, and what that means for each picture that was seen
+			local needs = {}
+			local wanted = {}
+			-- leaves and sparkling flowers that gave nothing
+			local leafSince = {}
+			local told = {}
+			local fields = nil
+			local itemsRead = false
+			-- learning: tokens that were touched, and for each kind how often its quest went up right after a picture
+			local touches = {}
+			local seen = setmetatable({}, { __mode = "k" })
+			local votes = {}
+			local learnTime = 2.5
+			local loaded = nil
+
+			-- "Sunflower Seeds", "SunflowerSeed" and "sunflower seed" are the same
+			local function plain(name)
+				name = string.gsub(tostring(name), "(%l)(%u)", "%1 %2")
+				name = string.lower(name)
+				name = string.gsub(name, "[^%a%+]+", " ")
+				name = string.match(name, "^%s*(.-)%s*$")
+				name = string.gsub(name, "ies$", "y")
+				return (string.gsub(name, "([^s])s$", "%1"))
+			end
+
+			for name, icon in pairs(pictures) do
+				kinds[plain(name)] = { label = name, icons = { [icon] = true }, single = true }
+			end
+
+			for name, icons in pairs(items) do
+				local kind = { label = name, icons = {}, item = true }
+				kinds[plain(name)] = kind
+
+				for _, icon in ipairs(icons) do
+					kind.icons[icon] = true
+				end
+			end
+
+			for _, name in ipairs(unknown) do
+				kinds[plain(name)] = { label = name, icons = {}, learn = true, single = true }
+			end
+
+			for name, parts in pairs(groups) do
+				local kind = { label = name, icons = {}, learn = true, any = string.find(name, "Ability", 1, true) ~= nil }
+				kinds[plain(name)] = kind
+
+				for _, part in ipairs(parts) do
+					kind.icons[pictures[part]] = true
+				end
+			end
+
+			-- a quest for treats can mean any of them
+			kinds.treat.learn = true
+			kinds.ability = { label = "Ability", icons = {}, wide = "ability" }
+			kinds["any token"] = { label = "all", icons = {}, wide = "any" }
+			kinds["duped ability"] = { label = "Duped Ability", icons = {}, duped = true }
+			-- the list of what is taken first at sprouts has only items
+			local itemIcons = {}
+
+			for icon in pairs(tokenPriority.sprout) do
+				itemIcons[icon] = true
+			end
+
+			local function isItem(icon)
+				if itemIcons[icon] == nil then
+					itemIcons[icon] = false
+
+					for _, kind in pairs(kinds) do
+						if kind.item and kind.icons[icon] then
+							itemIcons[icon] = true
+						end
+					end
+				end
+
+				return itemIcons[icon]
+			end
+
+			-- learned at another time
+			local function loadLearned()
+				if loaded == cfg.vars.tokenpictures then
+					return
+				end
+
+				loaded = cfg.vars.tokenpictures
+
+				for name, icon in string.gmatch(tostring(loaded), "([^=,]+)=(%d+)") do
+					if kinds[name] and kinds[name].learn then
+						votes[name] = votes[name] or {}
+						votes[name][icon] = votes[name][icon] or { hits = 5, misses = 0, learned = true }
+					end
+				end
+			end
+
+			local function numberOf(text)
+				return type(text) == "string" and string.match(text, "%d%d%d%d%d+") or nil
+			end
+
+			-- the pictures of all items, from the game itself
+			local function readItems()
+				local types = secureCall(gameApi.EggTypes)
+
+				if type(types) ~= "table" then
+					return
+				end
+
+				itemsRead = true
+				itemIcons = {}
+
+				for icon in pairs(tokenPriority.sprout) do
+					itemIcons[icon] = true
+				end
+
+				-- the pictures of an item: what is called its icon, or all that it has
+				local found = {}
+				local times = {}
+				local sample = nil
+
+				for key, item in pairs(types) do
+					if type(item) == "table" and type(item.DisplayName) == "string" then
+						local icons, others = {}, {}
+
+						for part, value in pairs(item) do
+							local isIcon = type(part) == "string" and string.find(string.lower(part), "icon", 1, true) ~= nil
+							local number = type(value) == "string" and string.find(string.lower(value), "asset", 1, true) and numberOf(value) or nil
+
+							if isIcon and not number then
+								number = type(value) == "string" and string.match(value, "^%d%d%d%d%d%d+$") or type(value) == "number" and value > 1e6 and string.format("%d", value) or nil
+							end
+
+							if number then
+								(isIcon and icons or others)[number] = true
+							end
+						end
+
+						icons = next(icons) and icons or others
+						found[key] = icons
+						sample = sample or item
+
+						for icon in pairs(icons) do
+							times[icon] = (times[icon] or 0) + 1
+						end
+					end
+				end
+
+				local amount = 0
+
+				for key, icons in pairs(found) do
+					local label = types[key].DisplayName
+					local name = plain(label)
+					local kind = kinds[name]
+
+					if not kind and next(icons) then
+						kind = { label = label, icons = {}, item = true }
+						kinds[name] = kind
+					end
+
+					if type(key) == "string" and not kinds[plain(key)] then
+						kinds[plain(key)] = kind
+					end
+
+					if kind and kind.item then
+						for icon in pairs(icons) do
+							-- a picture that many have is only a frame or so
+							if times[icon] <= 3 then
+								kind.icons[icon] = true
+								amount += 1
+							end
+						end
+					end
+				end
+
+				if amount == 0 then
+					local parts = {}
+
+					for part, value in pairs(sample or {}) do
+						table.insert(parts, tostring(part) .. "=" .. type(value))
+					end
+
+					logger.log("Items: the list of the game has no pictures, only", table.concat(parts, ", "))
+				end
+			end
+
+			-- the names for the menu
+			state.sproutItems = function()
+				if not itemsRead then
+					pcall(readItems)
+				end
+
+				local names = {}
+				local used = {}
+
+				for _, name in ipairs(sproutDrops) do
+					local kind = kinds[plain(name)]
+
+					if kind and kind.item and next(kind.icons) and not used[kind] then
+						used[kind] = true
+						table.insert(names, name)
+					end
+				end
+
+				-- the others that are always taken first at sprouts
+				local others = {}
+
+				for _, kind in pairs(kinds) do
+					if kind.item and not used[kind] then
+						for icon in pairs(kind.icons) do
+							if tokenPriority.sprout[icon] and not used[kind] then
+								used[kind] = true
+								table.insert(others, kind.label)
+							end
+						end
+					end
+				end
+
+				table.sort(others)
+
+				for _, name in ipairs(others) do
+					table.insert(names, name)
+				end
+
+				return names
+			end
+
+			local function isField(name)
+				if not fields then
+					fields = {}
+
+					for _, zone in ipairs(workspace.FlowerZones:GetChildren()) do
+						fields[zone.Name] = true
+					end
+				end
+
+				return fields[name] == true
+			end
+
+			-- the kind of tokens that a task asks for and the field where they count
+			local function readTask(task, description)
+				if task.Type ~= "Collect Tokens" and task.Type ~= "Collect Items" then
+					return nil
+				end
+
+				local field = nil
+				local source = nil
+				local names = {}
+
+				for key, value in pairs(task) do
+					for _, part in pairs(type(value) == "table" and value or { value }) do
+						if type(part) == "string" and part ~= description then
+							if isField(part) then
+								field = part
+							elseif key == "Tag" or key == "Tags" or key == "Item" then
+								table.insert(names, part)
+							elseif key == "Source" then
+								source = part
+							end
+						end
+					end
+				end
+
+				-- fills the list of them
+				isField("")
+				local text = string.lower(description)
+
+				if not field then
+					for name in pairs(fields) do
+						if string.find(text, string.lower(name), 1, true) then
+							field = name
+						end
+					end
+				end
+
+				local all = text .. " " .. string.lower(table.concat(names, " ") .. " " .. (source or ""))
+
+				if string.find(all, "duped", 1, true) then
+					return "duped ability", field
+				end
+
+				if #names > 1 then
+					table.insert(names, 1, table.concat(names, " "))
+				end
+
+				-- "Collect 1,000 Red Ability Tokens."
+				text = string.gsub(text, "%d[%d,%.]*%a?%f[%A]", " ")
+				local from = string.match(text, "%f[%a]from%s+(.+)")
+				local said = string.find(text, "token links?%f[%A]") and "token link" or string.match(text, "collect%s+(.-)%s+tokens?%f[%A]") or not string.find(text, "tokens?%f[%A]") and string.match(text, "collect%s+(.+)") or ""
+				table.insert(names, 1, said)
+
+				if not from then
+					for _, name in ipairs(names) do
+						for _, form in ipairs({ plain(name), plain((string.gsub(name, "%s*[Tt]okens?$", ""))) }) do
+							if kinds[form] then
+								return form, field
+							end
+						end
+					end
+				end
+
+				for _, word in ipairs(sources) do
+					if not from and string.find(all, word, 1, true) then
+						from = word .. "s"
+					end
+				end
+
+				from = from or source
+
+				if from then
+					from = string.match(string.gsub(from, "%s+in%s.*$", ""), "^%s*(.-)[%s%p]*$")
+					local name = "from " .. from
+
+					if not kinds[name] then
+						local leaves = string.find(from, "lea[fv]") or string.find(from, "sparkle")
+						kinds[name] = { label = name, icons = {}, wide = "loot", leaves = leaves ~= nil }
+					end
+
+					return name, field
+				end
+
+				-- something that is not known here: what it looks like can be learned
+				for _, name in ipairs(names) do
+					local form = plain((string.gsub(name, "%s*[Tt]okens?$", "")))
+
+					if form ~= "" and form ~= "token" then
+						kinds[form] = { label = name, icons = {}, learn = true, single = true }
+						return form, field
+					end
+				end
+
+				return "any token", field
+			end
+
+			local function readQuest(name, cache, list, news)
+				local quest = secureCall(gameApi.Quests.Get, nil, name)
+
+				if type(quest) ~= "table" or quest.Hidden or type(quest.Expiration) == "number" and workspace:GetServerTimeNow() >= quest.Expiration then
+					return
+				end
+
+				local tasks = quest.Tasks
+
+				if type(tasks) == "function" then
+					tasks = secureCall(tasks, cache)
+				end
+
+				local title = tostring(quest.Name or name)
+				local progress = secureCall(gameApi.Quests.Progress, nil, quest.Name or name, cache)
+
+				if type(tasks) ~= "table" or type(progress) ~= "table" then
+					return
+				end
+
+				for k, done in pairs(progress) do
+					local task = tasks[k]
+					local part = type(done) == "table" and done[1]
+
+					if type(task) == "table" and type(part) == "number" and part < 1 then
+						local description = task.Description
+
+						if type(description) == "function" then
+							local ok, text = pcall(secureCall, description, cache)
+							description = ok and text
+						end
+
+						description = type(description) == "string" and description or ""
+						local kind, field = readTask(task, description)
+						local key = title .. "|" .. tostring(k)
+
+						if kind then
+							table.insert(list, { kind = kind, field = field, title = title, name = quest.Name or name, task = k, key = key, part = part })
+						end
+
+						if kind and not told[key] then
+							told[key] = true
+							local tag = type(task.Tag) == "table" and table.concat(task.Tag, "/") or tostring(task.Tag)
+							logger.log("Quest Tokens:", "going for", kind, string.format("(%s: %s, type %s, tag %s)", title, description, tostring(task.Type), tag))
+
+							if not news[kind] then
+								news[kind] = true
+								table.insert(news, kinds[kind].label)
+							end
+						end
+					end
+				end
+			end
+
+			local function isOn()
+				return cfg.autoquest.questtokens and cfg.autoquest.enabled
+			end
+
+			state.questTokensOn = function()
+				return isOn() and #needs > 0
+			end
+
+			-- whether this picture is already known as something that is not one of this kind
+			local function isOther(name, icon)
+				local kind = kinds[name]
+
+				if name ~= "treat" and isItem(icon) then
+					return true
+				end
+
+				for _, other in pairs(kinds) do
+					if other ~= kind and other.single and other.icons[icon] and not kind.any then
+						return true
+					end
+				end
+
+				return false
+			end
+
+			-- 1: it is one of those, 2: it could be one, or nearly every token is
+			local function rankOf(need, icon)
+				local kind = kinds[need.kind]
+				local seenBefore = votes[need.kind] or {}
+				local count = seenBefore[icon]
+
+				if kind.icons[icon] or count and count.learned then
+					return 1
+				elseif kind.wide then
+					return (kind.wide == "any" or (kind.wide == "loot") == isItem(icon)) and 2 or nil
+				elseif not kind.learn or count and count.misses >= 3 and count.hits < count.misses * 2 or isOther(need.kind, icon) then
+					return nil
+				end
+
+				if kind.single then
+					for _, other in pairs(seenBefore) do
+						if other.learned then
+							return nil
+						end
+					end
+				end
+
+				return 2
+			end
+
+			-- 1 or 2 when a quest needs a token with this picture that is in this field, else nil
+			local function wantedAt(icon, field)
+				local places = wanted[icon]
+
+				if not places then
+					places = {}
+					wanted[icon] = places
+
+					for _, need in ipairs(needs) do
+						local rank = rankOf(need, icon)
+						local place = need.field or "all"
+
+						if rank and (not places[place] or rank < places[place]) then
+							places[place] = rank
+						end
+					end
+				end
+
+				local here = field and places[field.Name]
+				return here and places.all and math.min(here, places.all) or here or places.all
+			end
+
+			state.readQuestTokens = function()
+				local list = {}
+				local leaves, duped = false, false
+				local news = {}
+				loadLearned()
+
+				if isOn() and cfg.autofarm.enabled and not (state.inRbc and state.inRbc()) then
+					local cache = gameApi:Cache()
+
+					-- the data of the player is not there yet
+					if type(cache) ~= "table" or type(cache.Quests) ~= "table" or type(cache.Quests.Active) ~= "table" then
+						return
+					end
+
+					if not itemsRead then
+						pcall(readItems)
+					end
+
+					for _, active in ipairs(cache.Quests.Active) do
+						local ok, err = pcall(readQuest, active.Name, cache, list, news)
+
+						-- one that can't be read must not keep the others from being done
+						if not ok and not told[active.Name] then
+							told[active.Name] = true
+							logger.log("Quest Tokens: skipped", tostring(active.Name) .. ":", err)
+						end
+					end
+				end
+
+				-- keeps what was seen of the progress
+				for _, need in ipairs(list) do
+					for _, old in ipairs(needs) do
+						if old.key == need.key then
+							need.part = old.part
+							need.rises = old.rises
+						end
+					end
+
+					need.rises = need.rises or {}
+					leaves = leaves or kinds[need.kind].leaves == true
+					duped = duped or kinds[need.kind].duped == true
+				end
+
+				needs = list
+				wanted = {}
+
+				-- these are only watched while something needs them
+				if leaves or state.questLeaves then
+					state.questLeaves = leaves
+					watchFlowers(leaves)
+				end
+
+				if duped or state.questDuped then
+					state.questDuped = duped
+					watchDupedTokens(duped)
+					watchAlerts(duped)
+				end
+
+				if #news > 0 then
+					ui.Notify("Quest Tokens", "Your quests need these tokens, going for them first: " .. table.concat(news, ", "))
+				end
+			end
+
+			-- for Auto Quest, when no other task needs a field: a task that only counts in one, or any
+			state.questTokenTask = function()
+				if not state.questTokensOn() then
+					return nil
+				end
+
+				for _, need in ipairs(needs) do
+					local field = need.field
+					local kind = kinds[need.kind]
+
+					if field and availableFields[field] and (kind.wide ~= "loot" or kind.leaves) and (field ~= "Mountain Top Field" or not tracked.mondo) and (field ~= "Coconut Field" or mobCooldown(monsterSpawners.CoconutCrab)) and (field ~= "Stump Field" or mobCooldown(monsterSpawners.StumpSnail)) then
+						return kind.label, need.title, field
+					end
+				end
+
+				return kinds[needs[1].kind].label, needs[1].title
+			end
+
+			local function pictureOf(token)
+				if token.Name == true then
+					return numberOf(token.Icon)
+				end
+
+				-- one with spots is a copy that has to be charged first
+				local decal = token.Parent and not token:FindFirstChild("Spots") and token:FindFirstChild("FrontDecal")
+				return decal and numberOf(decal.Texture)
+			end
+
+			local sproutIcons = {}
+			local sproutIconsAt = -math.huge
+
+			-- After a sprout burst: the nearest one of the items that were ticked in the menu, or nil. object: what we are
+			-- going to
+			state.pickSproutItem = function(opts, object)
+				local ticked = cfg.sprouts.items
+
+				if not opts.sprout or type(ticked) ~= "table" or next(ticked) == nil then
+					return nil
+				end
+
+				if os.clock() - sproutIconsAt > 1 then
+					sproutIconsAt = os.clock()
+					sproutIcons = {}
+
+					for name, on in pairs(ticked) do
+						local kind = on and kinds[plain(name)]
+
+						for icon in pairs(kind and kind.icons or {}) do
+							sproutIcons[icon] = true
+						end
+					end
+				end
+
+				if object then
+					local ok, icon = pcall(pictureOf, object)
+
+					if ok and icon and sproutIcons[icon] then
+						return nil
+					end
+				end
+
+				local speed = math.max(getHumanoid().WalkSpeed, 1)
+				local best = nil
+
+				for token in pairs(tracked.tokens) do
+					local icon = pictureOf(token)
+
+					if icon and sproutIcons[icon] then
+						local distance = distanceTo(token.Position, true)
+
+						if distance / speed < 3.8 and (not best or distance < best.d) and getFieldAt(token.Position) == currentField then
+							best = { d = distance, v = token }
+						end
+					end
+				end
+
+				return best and best.v
+			end
+
+			-- what to get now for a quest, "Token" or "Leaf", or nil. kind and object: what we would do or are doing instead
+			state.pickQuestToken = function(opts, kind, object)
+				-- a Token Link picks up the others too
+				if not state.questTokensOn() or opts.combo or opts.ignoreprio or object and tracked.tokenlink[object] then
+					return nil
+				end
+
+				local reach = math.huge
+				local worst = 2
+
+				-- things that lose their use when we walk away from them: only what is on the way
+				for _, word in ipairs({ "Precise", "Duped", "Triangulate", "Cloud", "Puppy Ball", "Coconut", "Shower", "Petal" }) do
+					if kind and string.find(kind, word, 1, true) then
+						reach = 12
+					end
+				end
+
+				local function rank(token)
+					local icon = pictureOf(token)
+					return icon and wantedAt(icon, getFieldAt(token.Position)), icon
+				end
+
+				-- it is one of those already
+				if kind == "Token" and object then
+					local ok, own = pcall(rank, object)
+
+					if ok and own then
+						worst = own - 1
+					end
+				end
+
+				local speed = math.max(getHumanoid().WalkSpeed, 1)
+				local best = nil
+
+				local function canGo(point)
+					local distance = distanceTo(point, true)
+
+					if distance < reach and distance / speed < 3.5 then
+						local field = getFieldAt(point)
+						local inside = opts.ignorefield and not field or not opts.ignorefield and field == currentField
+
+						if inside and (not opts.range or (opts.origin - point).Magnitude < opts.range) and (not opts.checkheight or math.abs(point.Y - getRootPart().Position.Y) < 6) and not (opts.avoid and isPathClear(point, opts.avoid)) then
+							return distance
+						end
+					end
+				end
+
+				for _, list in ipairs(worst > 0 and { tracked.tokens, tracked.tokenlink } or {}) do
+					for token in pairs(list) do
+						local own, icon = rank(token)
+
+						-- a sprout drops better things than the abilities of the bees
+						if own and own <= worst and (not opts.loot or own == 1 and isItem(icon)) and (not best or own <= best.rank) then
+							local distance = canGo(token.Position)
+
+							if distance and (not best or own < best.rank or distance < best.d) then
+								best = { d = distance, v = token, rank = own }
+							end
+						end
+					end
+				end
+
+				if best then
+					return best.v, "Token"
+				end
+
+				if not state.questLeaves or opts.loot or kind == "Leaf" or worst < 2 then
+					return nil
+				end
+
+				local clock = os.clock()
+
+				for leaf in pairs(tracked.leaves) do
+					local distance = leaf.Parent and canGo(leaf.Position)
+
+					if distance and distance < 6 then
+						leafSince[leaf] = leafSince[leaf] or clock
+					end
+
+					-- one that is still there after a while has nothing for us
+					if distance and not (leafSince[leaf] and clock - leafSince[leaf] > 3) and (not best or distance < best.d) then
+						best = { d = distance, v = leaf }
+					end
+				end
+
+				for leaf, since in pairs(leafSince) do
+					if clock - since > 30 or not tracked.leaves[leaf] then
+						leafSince[leaf] = nil
+					end
+				end
+
+				if best then
+					return best.v, "Leaf"
+				end
+			end
+
+			-- Learning what a token looks like: when a token was the only one that was touched for a while and the quest
+			-- went up, that was one of those. Other tokens are touched without that
+			local function learns(need)
+				return kinds[need.kind].learn == true
+			end
+
+			state.touchedToken = function(token)
+				if not isOn() or seen[token] then
+					return
+				end
+
+				local ok, icon = pcall(pictureOf, token)
+
+				if ok and icon and distanceTo(token.Position, true) < 5 then
+					seen[token] = true
+					table.insert(touches, { icon = icon, at = os.clock() })
+				end
+			end
+
+			local function saveLearned()
+				local list = {}
+
+				for kind, icons in pairs(votes) do
+					for icon, vote in pairs(icons) do
+						if vote.learned then
+							table.insert(list, kind .. "=" .. icon)
+						end
+					end
+				end
+
+				table.sort(list)
+				loaded = table.concat(list, ",")
+				cfg.vars.tokenpictures = loaded
+			end
+
+			local function vote(need, touch)
+				local kind = kinds[need.kind]
+
+				if kind.icons[touch.icon] or isOther(need.kind, touch.icon) then
+					return
+				end
+
+				local rose = false
+
+				for _, at in ipairs(need.rises) do
+					rose = rose or at > touch.at and at <= touch.at + learnTime
+				end
+
+				votes[need.kind] = votes[need.kind] or {}
+				local count = votes[need.kind][touch.icon] or { hits = 0, misses = 0 }
+				votes[need.kind][touch.icon] = count
+
+				if rose then
+					count.hits += 1
+				else
+					count.misses += 1
+				end
+
+				local learned = count.hits >= 4 and count.hits >= count.misses * 5
+
+				-- the other way it takes more, so that it doesn't change all the time
+				if count.learned then
+					learned = count.hits >= count.misses * 2
+				end
+
+				if learned ~= (count.learned == true) then
+					count.learned = learned or nil
+					logger.log("Quest Tokens:", touch.icon, learned and "is" or "is not", need.kind, "(" .. count.hits .. " times,", count.misses, "times not)")
+					saveLearned()
+				end
+
+				-- fewer tokens that could be it
+				if learned or not rose then
+					wanted = {}
+				end
+			end
+
+			local function learnStep(checkProgress)
+				local clock = os.clock()
+
+				if checkProgress then
+					local cache = gameApi:Cache()
+
+					for _, need in ipairs(needs) do
+						if learns(need) then
+							local progress = secureCall(gameApi.Quests.Progress, nil, need.name, cache)
+							local done = type(progress) == "table" and progress[need.task]
+							local part = type(done) == "table" and done[1]
+
+							if type(part) == "number" then
+								if part > need.part then
+									table.insert(need.rises, clock)
+								end
+
+								need.part = part
+							end
+
+							while need.rises[1] and clock - need.rises[1] > learnTime * 4 do
+								table.remove(need.rises, 1)
+							end
+						end
+					end
+				end
+
+				local me = getRootPart().Position
+
+				for _, list in ipairs({ tracked.tokens, tracked.tokenlink }) do
+					for token in pairs(list) do
+						if not seen[token] and (token.Name == true or token.Parent) then
+							local point = token.Position
+
+							if math.abs(point.X - me.X) < 4.5 and math.abs(point.Z - me.Z) < 4.5 and math.abs(point.Y - me.Y) < 8 then
+								state.touchedToken(token)
+							end
+						end
+					end
+				end
+
+				for i, touch in ipairs(touches) do
+					-- one second more: the progress is only looked at twice a second
+					if not touch.done and clock - touch.at > learnTime + 1 then
+						touch.done = true
+						local alone = true
+
+						for j, other in ipairs(touches) do
+							if j ~= i and other.icon ~= touch.icon and math.abs(other.at - touch.at) <= learnTime then
+								alone = false
+								break
+							end
+						end
+
+						if alone then
+							for _, need in ipairs(needs) do
+								if learns(need) then
+									vote(need, touch)
+								end
+							end
+						end
+					end
+				end
+
+				while touches[1] and clock - touches[1].at > learnTime * 3 + 1 do
+					table.remove(touches, 1)
+				end
+			end
+
+			threads:Add("QuestTokens", function()
+				local readAt, progressAt, warned = -math.huge, -math.huge, -math.huge
+
+				while task.wait(0.1) and cfg do
+					local ok, err = pcall(function()
+						local clock = os.clock()
+
+						if clock - readAt > 3 then
+							readAt = clock
+							state.readQuestTokens()
+						end
+
+						local learning = false
+
+						for _, need in ipairs(needs) do
+							learning = learning or learns(need)
+						end
+
+						if learning then
+							local check = clock - progressAt >= 0.5
+							progressAt = check and clock or progressAt
+							learnStep(check)
+						end
+					end)
+
+					if not ok and cfg and os.clock() - warned > 60 then
+						warned = os.clock()
+						logger.warn("Quest Tokens:", err)
+					end
+				end
+			end)
+		end
+
 		local function collectPicked(options)
 			local targetKind, targetObject = pickTarget(options)
 			local hasteToken = state.pickHaste and state.pickHaste(options, targetKind, targetObject)
 
-			if hasteToken then
+			-- also those of our own bees
+			if state.questDuped and state.questTokensOn() and not options.loot then
+				options.dupedtokensquest = true
+			end
+
+			local questToken, questKind = state.pickQuestToken(options, targetKind, targetObject)
+
+			local sproutItem = state.pickSproutItem(options, targetObject)
+
+			if sproutItem then
+				targetKind, targetObject = "Token", sproutItem
+				state.questOptions = nil
+			elseif hasteToken then
 				targetKind, targetObject = "Token", hasteToken
 				state.hasteOptions = nil
+				state.questOptions = nil
+			elseif questToken then
+				targetKind, targetObject = questKind, questToken
 			end
 
 			state.targetKind = targetKind
@@ -55487,10 +56481,15 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		end
 
 		collectTarget = function(options)
-			-- while this is set, walking to something else stops as soon as a Haste token has to be run to
+			-- while these are set, walking to something else stops as soon as a Haste token, a token for a quest or a
+			-- ticked item of a sprout has to be run to
 			state.hasteOptions = cfg.autofarm.keephaste and not options.loot and options or nil
+			state.questOptions = state.questTokensOn() and options or nil
+			state.sproutOptions = options.sprout and options or nil
 			local result = collectPicked(options)
 			state.hasteOptions = nil
+			state.questOptions = nil
+			state.sproutOptions = nil
 			return result
 		end
 
@@ -60896,7 +61895,7 @@ do
 						break
 					end
 					goToField()
-					farmStep({ loot = true })
+					farmStep({ loot = true, sprout = true })
 				end
 			else
 				local now2 = os.clock()
@@ -60908,7 +61907,7 @@ do
 					goToField()
 
 					if cfg.sprouts.collect then
-						farmStep({ loot = true })
+						farmStep({ loot = true, sprout = true })
 					end
 
 					if not (not cfg.sprouts.plant or not (not not (cfg.sprouts.left > 0) and (sproutField.Name ~= "Mountain Top Field" or not tracked.mondo) and (sproutField.Name ~= "Coconut Field" or mobCooldown(monsterSpawners.CoconutCrab)) and (not cfg.sprouts.plantday and not cfg.sprouts.plantnight or not ((not cfg.sprouts.plantnight or not (Lighting.ClockTime >= 19 or Lighting.ClockTime <= 5)) and (not cfg.sprouts.plantday or not (Lighting.ClockTime < 19) or not (Lighting.ClockTime > 5)))))) then
@@ -63274,7 +64273,7 @@ do
 												v140.Type = "Ant"
 											elseif not (v139.Type ~= "Defeat Monsters" or not autoquest.mobs) then
 												v140.Type = "Mob"
-											elseif not (v139.Type ~= "Collect Tokens" or not autoquest.dupedtokens or v139.Tag ~= "Duped Ability") then
+											elseif not (v139.Type ~= "Collect Tokens" or not (autoquest.dupedtokens or state.questDuped) or v139.Tag ~= "Duped Ability") then
 												v140.Type = "Duped"
 											elseif not (v139.Type ~= "Collect Tokens" or not autoquest.ragetokens or v139.Tag ~= "Rage") then
 												v140.Type = "Rage"
@@ -64756,6 +65755,15 @@ do
 					setField(autoquest.bestwhitefield)
 					return
 				end
+
+				local label, title, field = state.questTokenTask()
+
+				if field then
+					questData:Status("Auto Quest: Collecting", label, "tokens in", field, "(" .. title .. ")")
+					setField(field)
+				elseif label then
+					questData:Status("Auto Quest: Collecting", label, "tokens", "(" .. title .. ")")
+				end
 			end
 		end
 	end
@@ -66082,6 +67090,10 @@ do
 	end
 
 	-- Autofarm was turned on in the middle of a challenge with Auto RBC off: finish that run instead of leaving it
+	state.inRbc = function()
+		return rbc.Active() or state.rbcRun
+	end
+
 	state.joinRbc = function()
 		if cfg.rbc.enabled or not rbc.InRun() then
 			state.leaveRbc()
@@ -69259,6 +70271,8 @@ do
 			if not state.stop then
 				-- left over when something was stopped halfway
 				state.hasteOptions = nil
+				state.questOptions = nil
+				state.sproutOptions = nil
 
 				if getHumanoid().Health == 0 then
 					localPlayer.CharacterAdded:Wait()
@@ -71870,6 +72884,7 @@ which bees and get all 3 targets if
 				sproutFolder.AddDropdown("Sprout Rarity", { "Basic", "Rare", "Moon", "Gummy", "Epic+" }, nil, nil, "sprouts", "rarity3", { Multiple = true, Blacklist = true })
 				sproutFolder.AddSwitch("Auto Plant Sprouts", nil, "sprouts", "plant")
 				sproutFolder.AddSwitch("Collect Tokens", nil, "sprouts", "collect")
+				sproutFolder.AddDropdown("Priority Items", state.sproutItems(), nil, nil, "sprouts", "items", { Multiple = true, Width = 250 })
 				sproutFolder.AddSwitch("Plant During Day Only", nil, "sprouts", "plantday")
 				sproutFolder.AddSwitch("Plant During Night Only", nil, "sprouts", "plantnight")
 
@@ -72217,6 +73232,7 @@ which bees and get all 3 targets if
 				end, "autoquest", "ants")
 
 				questSettingsFolder.AddSwitch("Farm Rage Tokens", nil, "autoquest", "ragetokens")
+				questSettingsFolder.AddSwitch("Prioritize Quest Tokens", nil, "autoquest", "questtokens", { Tooltip = "Only with Auto Quest on: goes first for all\ntokens and items your active quests need,\nand to the field where they have to be from" })
 				questSettingsFolder.AddSwitch("Farm Puffshrooms", nil, "autoquest", "puffshrooms")
 				questSettingsFolder.AddSwitch("Farm Blooms", function(n)
 					watchBlooms(n)
@@ -76419,7 +77435,7 @@ end
 startAtlas = function()
 	-- year, month, day, number of the update that day. Raise it with every update: when several copies
 	-- are started, the one with the highest number stays
-	local thisCopy = { build = 26122802 }
+	local thisCopy = { build = 26122901 }
 
 	thisCopy.tell = function(message)
 		warn("Atlas: " .. message)
