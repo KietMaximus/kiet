@@ -55397,7 +55397,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 		end
 
-		-- Prioritize Quest Tokens: while Auto Quest is on, goes first for all tokens and items that the active quests need
+		-- Prioritize Quest Tokens: while Auto Quest is on, goes first for all tokens and items that the quests need which it does
 		do
 			-- pictures of tokens. Those of items are also asked from the game, further down
 			local pictures = {
@@ -55824,10 +55824,53 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				return "any token", field
 			end
 
+			-- the switches of the NPCs, by what their quests say. Black Bear has two
+			local questSwitches = {
+				["Mother Bear"] = "motherbear",
+				["Panda Bear"] = "pandabear",
+				["Science Bear"] = "sciencebear",
+				["Dapper Bear"] = "dapperbear",
+				Onett = "onett",
+				["Spirit Bear"] = "spiritbear",
+				["Brown Bear"] = "brownbear",
+				["Bucko Bee"] = "buckobee",
+				["Riley Bee"] = "rileybee",
+				["Honey Bee"] = "honeybee",
+				["Polar Bear"] = "polarbear",
+				["Stick Bug"] = "stickbug",
+			}
+
+			-- whether Auto Quest does this quest: its NPC is turned on, and "Do Xmas Quests" for those of Beesmas
+			local function isQuestOn(quest)
+				local autoquest = cfg.autoquest
+				local npc = quest.NPC
+
+				if type(npc) ~= "string" or quest.Theme == "Xmas" and not autoquest.xmas then
+					return false
+				end
+
+				if npc == "Black Bear" then
+					return (quest.Repeatable and autoquest.blackbear2 or not quest.Repeatable and autoquest.blackbear) == true
+				end
+
+				return autoquest[questSwitches[npc] or ""] == true or string.find(npc, "Gummy Bear") ~= nil and autoquest.gummybear == true or string.find(npc, "Bee Bear") ~= nil and autoquest.beebear == true
+			end
+
 			local function readQuest(name, cache, list, news)
 				local quest = secureCall(gameApi.Quests.Get, nil, name)
 
 				if type(quest) ~= "table" or quest.Hidden or type(quest.Expiration) == "number" and workspace:GetServerTimeNow() >= quest.Expiration then
+					return
+				end
+
+				if not isQuestOn(quest) then
+					local key = tostring(quest.Name or name) .. "|off"
+
+					if not told[key] then
+						told[key] = true
+						logger.log("Quest Tokens: left alone, its NPC is not turned on:", tostring(quest.Name or name), "(" .. tostring(quest.NPC) .. ")")
+					end
+
 					return
 				end
 
@@ -73232,7 +73275,7 @@ which bees and get all 3 targets if
 				end, "autoquest", "ants")
 
 				questSettingsFolder.AddSwitch("Farm Rage Tokens", nil, "autoquest", "ragetokens")
-				questSettingsFolder.AddSwitch("Prioritize Quest Tokens", nil, "autoquest", "questtokens", { Tooltip = "Only with Auto Quest on: goes first for all\ntokens and items your active quests need,\nand to the field where they have to be from" })
+				questSettingsFolder.AddSwitch("Prioritize Quest Tokens", nil, "autoquest", "questtokens", { Tooltip = "Only with Auto Quest on: goes first for all\ntokens and items that quests of the NPCs\nyou turned on need, and to their field" })
 				questSettingsFolder.AddSwitch("Farm Puffshrooms", nil, "autoquest", "puffshrooms")
 				questSettingsFolder.AddSwitch("Farm Blooms", function(n)
 					watchBlooms(n)
@@ -77435,7 +77478,7 @@ end
 startAtlas = function()
 	-- year, month, day, number of the update that day. Raise it with every update: when several copies
 	-- are started, the one with the highest number stays
-	local thisCopy = { build = 26122901 }
+	local thisCopy = { build = 26122902 }
 
 	thisCopy.tell = function(message)
 		warn("Atlas: " .. message)
