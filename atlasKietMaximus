@@ -95,10 +95,11 @@ do
 	while _G.loading do
 		-- copies from before this check only set it to true
 		local other = type(_G.loading) == "table" and _G.loading or nil
+		local sameEdition = other and other.edition == thisCopy.edition
 
-		if other and other.done and other.build <= thisCopy.build then
+		if other and other.done and (other.build <= thisCopy.build or not sameEdition) then
 			break
-		elseif other and other.build >= thisCopy.build and (other.done or os.clock() - other.time < 90) then
+		elseif sameEdition and other.build >= thisCopy.build and (other.done or os.clock() - other.time < 90) then
 			if other.build > thisCopy.build then
 				thisCopy.tell("The newer version " .. tostring(other.name) .. " is running, " .. thisCopy.name .. " was not started.")
 			end
@@ -112,7 +113,7 @@ do
 		if not told and os.clock() - started > 2 then
 			told = true
 
-			thisCopy.tell("An older copy is loading, version " .. thisCopy.name .. " replaces it in a moment.")
+			thisCopy.tell("Another copy is loading, version " .. thisCopy.name .. " replaces it in a moment.")
 		end
 
 		task.wait(0.25)
@@ -55398,8 +55399,9 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 		end
 
-		-- Prioritize Quest Tokens: while Auto Quest is on, goes first for all tokens and items that the quests need which it does
-		do
+		-- Prioritize Quest Tokens: while Auto Quest is on, goes first for all tokens and items that the quests need which it does.
+		-- In a function of its own: Lua allows 200 locals in one, and executors that don't optimise count all of them
+		state.setupQuestTokens = function()
 			-- pictures of tokens. Those of items are also asked from the game, further down
 			local pictures = {
 				["Blue Boost"] = "1442863423",
@@ -56410,6 +56412,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end
 			end)
 		end
+
+		state.setupQuestTokens()
 
 		local function collectPicked(options)
 			local targetKind, targetObject = pickTarget(options)
@@ -77510,7 +77514,8 @@ end
 startAtlas = function()
 	-- year, month, day, number of the update that day. Raise it with every update: when several copies
 	-- are started, the one with the highest number stays
-	local thisCopy = { build = 26122903 }
+	-- edition: main and Maximus count on their own, so between these two the one that was started last stays
+	local thisCopy = { build = 26122904, edition = "main" }
 
 	thisCopy.tell = function(message)
 		warn("Atlas: " .. message)
