@@ -791,11 +791,23 @@ local state = {
 	start = os.clock(),
 }
 
+-- Threads that were told to end. Most end at once, but with some executors one can go on: it ends by itself then, the next
+-- time that it wants to know where we are or to walk
+state.ended = setmetatable({}, { __mode = "k" })
+
 local function getRootPart()
+	if state.ended[coroutine.running()] then
+		error("return", 0)
+	end
+
 	return localPlayer.Character:WaitForChild("HumanoidRootPart")
 end
 
 local function getHumanoid()
+	if state.ended[coroutine.running()] then
+		error("return", 0)
+	end
+
 	return localPlayer.Character:WaitForChild("Humanoid")
 end
 
@@ -2335,24 +2347,28 @@ threads.Get = function(manager, threadId)
 	return thread
 end
 
+threads.End = function(manager, thread)
+	pcall(function()
+		task.cancel(thread)
+	end)
+
+	if thread ~= coroutine.running() and coroutine.status(thread) ~= "dead" then
+		state.ended[thread] = true
+	end
+end
+
 threads.Cancel = function(manager, threadId)
 	local thread = manager.list[threadId]
 
 	if thread then
-		pcall(function()
-			task.cancel(thread)
-		end)
-
+		manager:End(thread)
 		manager.list[threadId] = nil
 	end
 end
 
 threads.CancelAll = function(manager)
 	for k, thread in pairs(manager.list) do
-		pcall(function()
-			task.cancel(thread)
-		end)
-
+		manager:End(thread)
 		manager.list[k] = nil
 	end
 end
@@ -71323,7 +71339,9 @@ do
 		restoreSnailConfig()
 
 		while RunService.Heartbeat:Wait() do
-			if not state.stop then
+			if state.ended and state.ended[coroutine.running()] then
+				return
+			elseif not state.stop then
 				-- left over when something was stopped halfway
 				state.hasteOptions = nil
 				state.questOptions = nil
@@ -71361,25 +71379,35 @@ do
 		end
 	end
 
-	-- Auto Stump Snail also runs while Autofarm is off
-	threads:Add("AutoSnail", function()
-		while task.wait(1) and cfg do
-			-- Autofarm was turned off during a snail fight: restore the original settings
-			if state.snailSaved and not threads:Get("Autofarm") then
-				restoreSnailConfig()
-			end
+	-- Auto Stump Snail also runs while Autofarm is off. Called again: leaves the fight it is in
+	state.watchSnail = function()
+		threads:Cancel("AutoSnail")
 
-			if cfg.combat.snail and state.bees and state.bees >= 15 and not cfg.autofarm.enabled and not state.stop and not threads:Get("Autofarm") then
-				state.stopface = nil
-				local ok, err = pcall(killStumpSnail)
+		if not threads:Get("Autofarm") then
+			restoreSnailConfig()
+		end
 
-				if not ok and err ~= "return" then
-					logger.warn("Auto Stump Snail:", err)
-					task.wait(5)
+		threads:Add("AutoSnail", function()
+			while task.wait(1) and cfg and not (state.ended and state.ended[coroutine.running()]) do
+				-- Autofarm was turned off during a snail fight: restore the original settings
+				if state.snailSaved and not threads:Get("Autofarm") then
+					restoreSnailConfig()
+				end
+
+				if cfg.combat.snail and state.bees and state.bees >= 15 and not cfg.autofarm.enabled and not state.stop and not threads:Get("Autofarm") then
+					state.stopface = nil
+					local ok, err = pcall(killStumpSnail)
+
+					if not ok and err ~= "return" then
+						logger.warn("Auto Stump Snail:", err)
+						task.wait(5)
+					end
 				end
 			end
-		end
-	end)
+		end)
+	end
+
+	state.watchSnail()
 end
 
 -- the numbered presents of Beesmas. Each one opens on the pad next to it, after helping that many characters
@@ -73310,33 +73338,90 @@ do
 		end
 	end)
 
-	controls["Stop Everything"] = Home.AddSwitch("Stop Everything", function(stop)
-		if not stop or not threads:Get("Autofarm") then
-			if not stop then
-				for _, amuletName in ipairs({ "Moon Amulet", "Star Amulet", "Mutations", "Royal Jelly", "Gifted Basic", "Presents" }) do
-					if not threads:Get("Auto " .. amuletName) then
-						continue
-					end
-					ui.Notify("Warning", "Auto " .. amuletName .. " is still running")
-					controls["Stop Everything"].Set(true)
+	-- those that turn Stop Everything on themselves, so that nothing else is in their way
+	state.helper = function()
+		for _, name in ipairs({ "Moon Amulet", "Star Amulet", "Mutations", "Royal Jelly", "Gifted Basic", "Presents" }) do
+			if threads:Get("Auto " .. name) then
+				return "Auto " .. name
+			end
+		end
+
+		return nil
+	end
+
+	-- Ends everything that walks, fights or uses something. What only watches or reports goes on
+	state.stopAll = function(helper)
+		local busy = threads:Get("Autofarm") or state.snailSaved
+
+		for _, name in ipairs({ "Autofarm", "byhand", "windyfield", "Lawnmower" }) do
+			threads:Cancel(name)
+		end
+
+		connections:Cancel("LawnmowerRemove")
+		-- it waits until this is turned off again
+		pcall(state.watchSnail)
+
+		if busy or not helper then
+			pcall(stopMovement)
+		end
+
+		if helper then
+			return
+		end
+
+		-- should something still want to walk: not for long. Not one that was started after this
+		threads:Add("brake", function()
+			local now, point, told = os.clock(), nil, false
+
+			while state.stop and os.clock() - now < 1.5 do
+				RunService.Heartbeat:Wait()
+
+				if state.helper() or threads:Get("byhand") then
 					return
 				end
 
-				if cfg.autofarm.enabled and state.joinRbc then
-					state.joinRbc()
-				end
+				pcall(function()
+					local humanoid = getHumanoid()
+					point = point or humanoid.WalkToPoint
 
-				if not (not cfg.autofarm.enabled or threads:Get("Autofarm")) then
-					threads:Add("Autofarm", autofarmLoop)
-				end
+					if (humanoid.WalkToPoint - point).Magnitude > 0.1 then
+						humanoid:MoveTo(getRootPart().Position)
+						point = humanoid.WalkToPoint
+
+						if not told then
+							told = true
+							logger.warn("Stop Everything: something still wanted to walk, stopped it")
+						end
+					end
+				end)
 			end
-		else
-			threads:Cancel("Autofarm")
-			stopMovement()
+		end)
+	end
+
+	controls["Stop Everything"] = Home.AddSwitch("Stop Everything", function(stop)
+		local helper = state.helper()
+
+		if stop then
+			state.stop = true
+			state.stopAll(helper)
+			return
+		elseif helper then
+			ui.Notify("Warning", helper .. " is still running")
+			controls["Stop Everything"].Set(true)
+			return
 		end
 
-		state.stop = stop or nil
-	end)
+		threads:Cancel("brake")
+		state.stop = nil
+
+		if cfg.autofarm.enabled and state.joinRbc then
+			state.joinRbc()
+		end
+
+		if cfg.autofarm.enabled and not threads:Get("Autofarm") then
+			threads:Add("Autofarm", autofarmLoop)
+		end
+	end, nil, nil, { Tooltip = "Stops farming, fights, toys and walking\nuntil you turn it off again" })
 
 	Home.AddHorizontalAlignment()
 	Home.AddLabel("Version: " .. thisCopy.name)
@@ -75951,7 +76036,7 @@ which bees and get all 3 targets if
 							task.wait(5)
 
 							while task.wait(5) and cfg do
-								if state.hive then
+								if state.hive and not state.stop then
 									claim()
 								end
 							end
@@ -76432,7 +76517,9 @@ which bees and get all 3 targets if
 				end
 
 				rbcFolder.AddButton("Go To Gold Cogmower", function()
-					task.spawn(function()
+					threads:Cancel("byhand")
+
+					threads:Add("byhand", function()
 						local ok, err = pcall(function()
 							local rootPos = getRootPart().Position
 							local bestPos, bestDist
@@ -76473,7 +76560,9 @@ which bees and get all 3 targets if
 				end)
 
 				rbcFolder.AddButton("Go To Current Field", function()
-					task.spawn(function()
+					threads:Cancel("byhand")
+
+					threads:Add("byhand", function()
 						local ok, err = pcall(function()
 							local zone = _G.KietRbcField and workspace.FlowerZones:FindFirstChild(_G.KietRbcField)
 
@@ -78619,7 +78708,7 @@ startAtlas = function()
 	-- year, month, day, number of the update that day. Raise it with every update: when several copies
 	-- are started, the one with the highest number stays
 	-- edition: main and Maximus count on their own, so between these two the one that was started last stays
-	local thisCopy = { build = 26123008, edition = "main" }
+	local thisCopy = { build = 26123012, edition = "main" }
 
 	thisCopy.tell = function(message)
 		warn("Atlas: " .. message)
