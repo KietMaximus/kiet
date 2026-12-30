@@ -410,6 +410,7 @@ local cfg = {
 		wlstarsaw = false,
 		babylove = false,
 		killtunnelbear = false,
+		tunnelglide = true,
 		killkingbeetle = false,
 	},
 	dispensers = {
@@ -2509,6 +2510,67 @@ do
 		None = "rbxassetid://10747384394",
 	}
 
+	-- Small pictures of tokens and items. Some are only known a moment later, when the game has loaded its items
+	do
+		local waiting = {}
+
+		local function show(entry)
+			local ok, image = pcall(entry.find)
+
+			if not ok or not image then
+				return false
+			end
+
+			local picture = Instance.new("ImageLabel")
+			picture.Name = "Picture"
+			picture.BackgroundTransparency = 1
+			picture.Image = image
+			picture.Position = entry.place()
+			picture.Size = UDim2.new(0, 15, 0, 15)
+			picture.ZIndex = 2
+			picture.Parent = entry.parent
+
+			if entry.shown then
+				entry.shown(picture)
+			end
+
+			return true
+		end
+
+		-- find gives the picture, place where it has to be, shown is called when it is there
+		state.showPicture = function(parent, find, place, shown)
+			local entry = { parent = parent, find = find, place = place, shown = shown, tries = 0 }
+
+			if not show(entry) then
+				table.insert(waiting, entry)
+			end
+		end
+
+		-- between the box of a switch and its text
+		state.switchPicture = function(switch, name)
+			state.showPicture(switch, function()
+				return state.menuPicture(name)
+			end, function()
+				return UDim2.new(1.2, 0, 0, 2.5)
+			end, function()
+				switch.Title.Position = UDim2.new(1.2, 19, 0, 0)
+			end)
+		end
+
+		threads:Add("MenuPictures", function()
+			while task.wait(3) and state do
+				for i = #waiting, 1, -1 do
+					local entry = waiting[i]
+					entry.tries += 1
+
+					if not entry.parent.Parent or show(entry) or entry.tries >= 60 then
+						table.remove(waiting, i)
+					end
+				end
+			end
+		end)
+	end
+
 	local activeTabFrame = nil
 	local activeTabFrame2 = nil
 	local activeTabButton = nil
@@ -3679,6 +3741,10 @@ do
 				title2.Text = text
 				clone5.Parent = box
 
+				if options and options.Icon then
+					state.switchPicture(switch, options.Icon)
+				end
+
 				if not (not options or not options.Tooltip) then
 					local ImageButton2 = Instance.new("ImageButton")
 					ImageButton2.Name = "Indicator"
@@ -3839,6 +3905,8 @@ do
 			folderApi.AddDropdown = function(dropdownTitle, items, itemsAreKeyed, callback, configSource, configKey, options)
 				local isOpen = false
 				local selected = {}
+				-- shows whether an entry is ticked
+				local rows = {}
 				local dropdownApi = {}
 				local clone5 = uiParts.dropdown:Clone()
 
@@ -3874,33 +3942,19 @@ do
 								textButton2.Text = "   " .. dropdownTitle .. ": " .. newValue
 							else
 								for _, itemName in ipairs(items) do
-									local itemValue = newValue[itemName]
-									selected[itemName] = itemValue
+									selected[itemName] = newValue[itemName]
 
-									if itemValue then
-										for _, child in ipairs(objects:GetChildren()) do
-											if child.ClassName == "TextButton" then
-												if child.Text == "   " .. itemName then
-													child.Text = "   " .. utf8.char(10003) .. " " .. itemName
-												end
-											end
-										end
+									if rows[itemName] then
+										rows[itemName]()
 									end
 								end
 							end
 						else
 							for k in pairs(items) do
-								local entryValue = newValue[k]
-								selected[k] = entryValue
+								selected[k] = newValue[k]
 
-								if entryValue then
-									for _, child in ipairs(objects:GetChildren()) do
-										if child.ClassName == "TextButton" then
-											if child.Text == "   " .. k then
-												child.Text = "   " .. utf8.char(10003) .. " " .. k
-											end
-										end
-									end
+								if rows[k] then
+									rows[k]()
 								end
 							end
 						end
@@ -3924,7 +3978,10 @@ do
 					local selectedIndent = " "
 					local TextButton3, ImageLabel5 = Instance.new("TextButton")
 
-					if not field then
+					if options and options.Images then
+						indentPrefix = "       "
+						selectedIndent = "      "
+					elseif not field then
 						if planter then
 							indentPrefix = "       "
 							selectedIndent = "      "
@@ -3966,6 +4023,20 @@ do
 					UICorner7.CornerRadius = UDim.new(0, 4)
 					UICorner7.Parent = TextButton3
 
+					if options and options.Images then
+						state.showPicture(TextButton3, function()
+							if type(options.Images) == "function" then
+								return options.Images(itemName)
+							end
+
+							return state.menuPicture(itemsAreKeyed and items[itemName] or itemName)
+						end, function()
+							return UDim2.new(0, multiple and selected[itemName] and 20 or 5, 0.5, -7.5)
+						end, function(picture)
+							ImageLabel5 = picture
+						end)
+					end
+
 					TextButton3.MouseEnter:Connect(function()
 						TextButton3.BackgroundTransparency = 0
 					end)
@@ -3973,6 +4044,14 @@ do
 					TextButton3.MouseLeave:Connect(function()
 						TextButton3.BackgroundTransparency = 1
 					end)
+
+					rows[itemName] = multiple and function()
+						TextButton3.Text = selected[itemName] and "   " .. utf8.char(10003) .. selectedIndent .. itemName or indentPrefix .. itemName
+
+						if ImageLabel5 then
+							ImageLabel5.Position = UDim2.new(0, selected[itemName] and 20 or 5, 0.5, -7.5)
+						end
+					end or nil
 
 					if not multiple then
 						TextButton3.MouseButton1Click:Connect(function()
@@ -4017,18 +4096,7 @@ do
 					else
 						TextButton3.MouseButton1Click:Connect(function()
 							selected[itemName] = not selected[itemName]
-							local text = selected[itemName]
-
-							if text then
-								local selectedLabel = selectedIndent .. itemName
-								text = "   " .. utf8.char(10003) .. selectedLabel
-							end
-
-							TextButton3.Text = text or indentPrefix .. itemName
-
-							if ImageLabel5 then
-								ImageLabel5.Position = UDim2.new(0, selected[itemName] and 20 or 5, 0.5, -7.5)
-							end
+							rows[itemName]()
 
 							local newSelection = {}
 
@@ -4070,6 +4138,7 @@ do
 						end
 					end
 
+					rows = {}
 					selected = {}
 
 					for itemName, ticked in pairs(configTable and configTable[configKey] or {}) do
@@ -4764,6 +4833,10 @@ do
 			local isEnabled = false
 			local switch = clone2.Switch
 			switch.Title.Text = itemInfo and itemInfo[1] or itemName
+
+			if text == "Materials" or text == "RBC Materials" then
+				state.switchPicture(switch, itemName)
+			end
 
 			if not (not itemConfig or not itemConfig[1]) then
 				switch.Text = utf8.char(10003)
@@ -9826,6 +9899,160 @@ do
 			else
 				state.stopface = nil
 			end
+		end
+	end
+
+	-- Running with the Glider: jumps, opens it on the way up and flies low over the ground until it lands. It goes 70
+	-- studs a second and Haste doesn't change that, walking is 20 to 40. The Parachute does 30
+	do
+		local glide = { failed = 0, paused = 0 }
+		state.glide = glide
+
+		-- how fast the one goes that we wear
+		glide.speed = function()
+			local ok, worn = pcall(gameApi.Cache, gameApi, "EquippedParachute")
+
+			worn = ok and type(worn) == "string" and (string.match(worn, "Glider") or string.match(worn, "Parachute"))
+
+			if not worn then
+				local has, owned = pcall(gameApi.Cache, gameApi, "Parachutes")
+				owned = has and type(owned) == "table" and owned or {}
+				worn = table.find(owned, "Glider") and "Glider" or table.find(owned, "Parachute") and "Parachute"
+			end
+
+			return worn == "Glider" and 70 or worn == "Parachute" and 30 or 0
+		end
+
+		-- how high we can jump here, nil when walking is better
+		glide.room = function(target, range)
+			local humanoid, position = getHumanoid(), getRootPart().Position
+			local left = distanceTo(target, true) - (range or 5)
+
+			if not cfg.combat.tunnelglide or left < 22 or glide.paused > os.clock() or humanoid.FloorMaterial == Enum.Material.Air or glide.speed() < humanoid.WalkSpeed * 1.3 then
+				return
+			end
+
+			local params = RaycastParams.new()
+			params.FilterType = Enum.RaycastFilterType.Exclude
+			params.FilterDescendantsInstances = { localPlayer.Character, workspace:FindFirstChild("Monsters"), workspace:FindFirstChild("Bees") }
+			params.RespectCanCollide = true
+			local roof = workspace:Raycast(position, Vector3.new(0, 15, 0), params)
+			local room = roof and roof.Position.Y - position.Y - 3 or 12
+
+			if room < 6 then
+				return
+			end
+
+			local way = Vector3.new(target.X - position.X, 0, target.Z - position.Z)
+			way = way * (math.min(left, 40) / way.Magnitude)
+
+			for _, height in ipairs({ 1, room / 2, room }) do
+				if workspace:Raycast(position + Vector3.new(0, height, 0), way, params) then
+					return
+				end
+			end
+
+			return room
+		end
+
+		-- one jump with it. on: flies past the target, because it goes on from there
+		glide.hop = function(target, range, on, room)
+			local humanoid, root = getHumanoid(), getRootPart()
+			local walk, speed = math.max(humanoid.WalkSpeed, 1), glide.speed()
+			local from, started = root.Position, os.clock()
+			local presses, closed = 0, false
+			local up, openedAt, openedFrom, landed = nil, nil, nil, false
+			humanoid:MoveTo(target)
+			disableJumpRequests()
+
+			repeat
+				RunService.Heartbeat:Wait()
+				local clock = os.clock()
+				local air = humanoid.FloorMaterial == Enum.Material.Air
+				state.way.walking = clock
+				landed = up ~= nil and not air
+				up = up or air and clock or nil
+
+				if up and not landed and not closed then
+					humanoid:MoveTo(target)
+					local rise = root.Position.Y - from.Y
+
+					if presses == 0 and (clock - up >= 0.1 and rise >= math.min(9, room - 2) or clock - up >= 0.3) then
+						presses = 1
+						input.pressKey(Enum.KeyCode.Space)
+						openedAt, openedFrom = os.clock(), root.Position
+					elseif presses > 0 and not on and distanceTo(target, true) < (range or 5) + 4 then
+						closed = true
+						input.pressKey(Enum.KeyCode.Space)
+					elseif presses == 1 and clock - openedAt > 0.2 then
+						-- still not faster: the key was lost
+						local went = Vector3.new(root.Position.X - openedFrom.X, 0, root.Position.Z - openedFrom.Z).Magnitude
+
+						if went / (clock - openedAt) < walk + (speed - walk) * 0.25 then
+							presses = 2
+							input.pressKey(Enum.KeyCode.Space)
+						else
+							presses = 3
+						end
+					end
+				end
+			until landed or humanoid.Health == 0 or os.clock() - started > (up and 4 or 0.4)
+
+			local went = Vector3.new(root.Position.X - from.X, 0, root.Position.Z - from.Z).Magnitude
+
+			if went > (os.clock() - started) * walk * 1.05 or closed then
+				glide.failed = 0
+			else
+				glide.failed += 1
+
+				if glide.failed >= 3 then
+					glide.failed = 0
+					glide.paused = os.clock() + 300
+					logger.log(string.format("Glider: no faster than walking (%d studs in %.1f s, walking does %d a second), walks for now", went, os.clock() - started, walk))
+				end
+			end
+		end
+
+		-- runs there, with the Glider where there is room for it
+		glide.run = function(target, range, on)
+			local way = state.way
+			local watch, tries, looked = way.watch(target), 0, 0
+			local limit = os.clock() + 3 + distanceTo(target, true) / math.max(getHumanoid().WalkSpeed, 1) * 1.5
+
+			while distanceTo(target, true) > (range or 5) do
+				local humanoid = getHumanoid()
+
+				if humanoid.Health == 0 or os.clock() > limit then
+					return false
+				end
+
+				local room = nil
+
+				if os.clock() >= looked then
+					looked = os.clock() + 0.1
+					room = glide.room(target, range)
+				end
+
+				if room then
+					glide.hop(target, range, on, room)
+					watch, looked = way.watch(target), 0
+				else
+					humanoid:MoveTo(target)
+					RunService.Heartbeat:Wait()
+
+					if way.stalled(watch) then
+						tries += 1
+
+						if tries > 3 or not way.pass(target, tries) then
+							return false
+						end
+
+						watch = way.watch(target)
+					end
+				end
+			end
+
+			return true
 		end
 	end
 
@@ -55481,6 +55708,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				Stinger = { "2314214749" },
 				Snowflake = { "6087969886" },
 				["Gingerbread Bear"] = { "6077173317" },
+				Ticket = { "1674871631" },
 			}
 
 			-- what sprouts drop, in the order of the menu. It only shows those whose picture is known
@@ -55549,11 +55777,11 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 
 			for name, icon in pairs(pictures) do
-				kinds[plain(name)] = { label = name, icons = { [icon] = true }, single = true }
+				kinds[plain(name)] = { label = name, icons = { [icon] = true }, first = icon, single = true }
 			end
 
 			for name, icons in pairs(items) do
-				local kind = { label = name, icons = {}, item = true }
+				local kind = { label = name, icons = {}, first = icons[1], item = true }
 				kinds[plain(name)] = kind
 
 				for _, icon in ipairs(icons) do
@@ -55614,6 +55842,41 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						votes[name][icon] = votes[name][icon] or { hits = 5, misses = 0, learned = true }
 					end
 				end
+			end
+
+			-- for the menu: the picture of a token or an item, by its name or number
+			local askedAt = nil
+
+			state.menuPicture = function(name)
+				local number = string.match(name, "^%d%d%d%d%d+$")
+
+				if not number then
+					if not itemsRead and (not askedAt or os.clock() - askedAt > 5) then
+						askedAt = os.clock()
+						pcall(state.readItems)
+					end
+
+					loadLearned()
+					local form = plain(name)
+					local kind = kinds[form]
+
+					if kind and (kind.single or kind.item) then
+						number = kind.first
+
+						-- always the same one
+						for icon in pairs(number and {} or kind.icons) do
+							if not number or #icon < #number or #icon == #number and icon < number then
+								number = icon
+							end
+						end
+
+						for icon, count in pairs(number and {} or votes[form] or {}) do
+							number = count.learned and icon or number
+						end
+					end
+				end
+
+				return number and "rbxassetid://" .. number or nil
 			end
 
 			local function numberOf(text)
@@ -55701,9 +55964,12 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						table.insert(parts, tostring(part) .. "=" .. type(value))
 					end
 
-					logger.log("Items: the list of the game has no pictures, only", table.concat(parts, ", "))
+					state.itemParts = table.concat(parts, ", ")
+					logger.log("Items: the list of the game has no pictures, only", state.itemParts)
 				end
 			end
+
+			state.readItems = readItems
 
 			-- the names for the menu
 			state.sproutItems = function()
@@ -63029,13 +63295,26 @@ do
 					reportStatus(3)
 					logger.log("Killing Tunnel Bear")
 					local vector2 = Vector3.new(403, 7, -37)
-					goTo(vector2, "Tunnel Bear")
+					local run = state.glide.run
+					-- how fast it goes
+					local bearSpeed, seen = 0, nil
+					local v133 = nil
+
+					-- it drops out of the roof behind us as soon as we are in the tunnel, so don't stay near the entrance
+					goTo(Vector3.new(284.5, 6, -46), "Tunnel Bear")
+					local entered = os.clock()
+					local hole = monsterSpawners.TunnelBear.Position
+
+					if not run(vector2, 8) and getHumanoid().Health > 0 then
+						goTo(vector2, "Tunnel Bear")
+					end
+
+					logger.log(string.format("Tunnel Bear: %.1f s from the entrance to the start, walking speed %d, glider %d, it comes at %d, %d, %d", os.clock() - entered, getHumanoid().WalkSpeed, state.glide.speed(), hole.X, hole.Y, hole.Z))
 					local now = os.clock()
 					local v131 = nil
 					local v132 = nil
-					local v133 = nil
 
-					while not v131 and os.clock() - now < 2 do
+					while not v131 and os.clock() - now < 6 and getHumanoid().Health > 0 do
 						if not RunService.Heartbeat:Wait() then
 							break
 						end
@@ -63053,6 +63332,7 @@ do
 					end
 
 					if not v131 then
+						logger.warn("Tunnel Bear:", getHumanoid().Health == 0 and "died on the way to the start" or "it did not come")
 						getHumanoid().Health = 0
 						localPlayer.CharacterAdded:Wait()
 						task.wait(1)
@@ -63066,28 +63346,31 @@ do
 					while not (not v131.Parent or getHumanoid().Health == 0 or not (os.clock() - now < 150)) do
 						if RunService.Heartbeat:Wait() then
 							local ok, result = pcall(function()
-								if not v133 or v133 == 8 then
-									walkTo(vector2, true, 8)
+								local function at(x, z)
+									return vector2 + Vector3.new(x, 0, z)
+								end
+
+								if not v133 then
+									run(vector2, 8)
 									v133 = 0
 								elseif v133 == 1 then
-									walkTo(vector2 + Vector3.new(50, 0, 0), true, 8)
+									run(at(50, 0), 8)
 								elseif v133 == 2 then
-									walkTo(vector2 + Vector3.new(100, 0, 0), true, 8)
+									run(at(100, 0), 8)
 								elseif v133 == 3 then
-									walkTo(vector2 + Vector3.new(150, 0, 0), true, 8)
+									run(at(150, 0), 8)
 								elseif v133 == 4 then
-									walkTo(vector2 + Vector3.new(150, 0, -22), true, 8)
-									walkTo(vector2 + Vector3.new(100, 0, -22), true, 8)
+									-- past it on the other side: over to that side first, or it gets too close
+									run(at(125, -22), 8, true)
+									run(at(80, -22), 8)
 								elseif v133 == 5 then
-									walkTo(vector2 + Vector3.new(50, 0, -22), true, 8)
-								elseif v133 ~= 6 then
-									if v133 == 7 then
-										walkTo(vector2, true, 8)
-										walkTo(vector2 + Vector3.new(50, 0, 0), true, 8)
-										v133 = 1
-									end
-								else
-									walkTo(vector2 + Vector3.new(0, 0, -22), true, 8)
+									run(at(40, -22), 8)
+								elseif v133 == 6 then
+									run(at(0, -22), 8)
+								elseif v133 == 7 then
+									run(at(25, 0), 8, true)
+									run(at(70, 0), 8)
+									v133 = 1
 								end
 							end)
 
@@ -63096,7 +63379,17 @@ do
 								logger.warn(result)
 							end
 
-							while v131.Parent and getHumanoid().Health > 0 and os.clock() - now < 150 and distanceTo(v132.Position, true) > 25 do
+							-- a bit earlier when we have to get past it
+							local enough = (v133 == 3 or v133 == 6) and 32 or 25
+
+							while v131.Parent and getHumanoid().Health > 0 and os.clock() - now < 150 and distanceTo(v132.Position, true) > enough do
+								local clock, spot = os.clock(), v132.Position
+
+								if not seen or clock - seen.time > 1 then
+									bearSpeed = seen and clock - seen.time < 1.5 and (spot - seen.spot).Magnitude / (clock - seen.time) or bearSpeed
+									seen = { time = clock, spot = spot }
+								end
+
 								RunService.Heartbeat:Wait()
 							end
 
@@ -63119,6 +63412,7 @@ do
 					end
 
 					if getHumanoid().Health == 0 or os.clock() - now >= 150 then
+						logger.warn(string.format("Tunnel Bear: lost after %d s at spot %s, it was %d studs away and does %d studs a second", os.clock() - now, tostring(v133), distanceTo(v132.Position, true), bearSpeed))
 						toyUse.time.tunnelbear = os.clock()
 						v127()
 						return
@@ -73371,12 +73665,12 @@ do
 
 				farmFolder.AddSwitch("Farm Petals", nil, "autofarm", "farmpetals")
 
-				farmFolder.AddSwitch("Keep Haste", nil, "autofarm", "keephaste", { Tooltip = "Goes for Haste tokens first while there are\nfewer stacks than below, and before the\nHaste we have runs out" })
+				farmFolder.AddSwitch("Keep Haste", nil, "autofarm", "keephaste", { Icon = "Haste", Tooltip = "Goes for Haste tokens first while there are\nfewer stacks than below, and before the\nHaste we have runs out" })
 				farmFolder.AddSlider("Haste Stacks To Keep", nil, 1, 12, "autofarm", "hastestacks", { Left = true })
 
 				farmFolder.AddSwitch("Farm Bubbles", nil, "autofarm", "farmbubbles")
-				farmFolder.AddSwitch("Farm Coconuts", nil, "autofarm", "farmcoconuts")
-				farmFolder.AddSwitch("Farm Combo Coconuts", nil, "autofarm", "farmcombococonuts", { Tooltip = "Maximum Combo 0 = No Limit" })
+				farmFolder.AddSwitch("Farm Coconuts", nil, "autofarm", "farmcoconuts", { Icon = "Coconut" })
+				farmFolder.AddSwitch("Farm Combo Coconuts", nil, "autofarm", "farmcombococonuts", { Icon = "Coconut", Tooltip = "Maximum Combo 0 = No Limit" })
 				farmFolder.AddSlider("Maximum Combo Amount", nil, 0, 20, "autofarm", "comboamount", { Left = true })
 				farmFolder.AddSwitch("Change Field During Combo (Alt)", nil, "autofarm", "combofield")
 
@@ -73386,7 +73680,7 @@ do
 
 				farmFolder.AddSwitch("Farm Digital Smiley Tokens", function(n)
 					watchDupedTokens(n)
-				end, "autofarm", "farmsmiley")
+				end, "autofarm", "farmsmiley", { Icon = "5877939956" })
 
 				farmFolder.AddSlider("Smiley Token Wait Duration (secs)", nil, 0, 8, "autofarm", "smileytime", { Left = true })
 
@@ -73398,7 +73692,7 @@ do
 					watchNpcBees(n)
 				end, "autofarm", "farmfireflies")
 
-				farmFolder.AddSwitch("Farm Fuzz Bombs", nil, "autofarm", "farmfuzzbombs")
+				farmFolder.AddSwitch("Farm Fuzz Bombs", nil, "autofarm", "farmfuzzbombs", { Icon = "Fuzz Bombs" })
 
 				farmFolder.AddSwitch("Farm Leaves", function(n)
 					watchFlowers(n)
@@ -73406,13 +73700,13 @@ do
 
 				farmFolder.AddSwitch("Farm Marks", function(n)
 					questTasks:task(n)
-				end, "autofarm", "farmmarks")
+				end, "autofarm", "farmmarks", { Icon = "Pollen Mark" })
 
 				farmFolder.AddSwitch("Farm Meteor Showers", nil, "autofarm", "farmmeteorshowers")
 
 				farmFolder.AddSwitch("Farm Precise", function(n)
 					watchStations(n)
-				end, "autofarm", "farmprecise")
+				end, "autofarm", "farmprecise", { Icon = "Target Practice" })
 
 				farmFolder.AddSwitch("Farm Precise Mark", function(n)
 					watchStations(n)
@@ -73490,7 +73784,7 @@ which bees and get all 3 targets if
 					questTasks:task(n)
 				end, "autofarm", "farmballoons2")
 
-				farmFolder.AddSwitch("Ignore Honey Tokens", nil, "autofarm", "ignorehoneytokens")
+				farmFolder.AddSwitch("Ignore Honey Tokens", nil, "autofarm", "ignorehoneytokens", { Icon = "Honey" })
 				farmFolder.AddSwitch("Farm Near Position", nil, "autofarm", "farmposenabled")
 				farmFolder.AddDropdown("Field Position", { "Left", "Right", "Center" }, nil, nil, "autofarm", "farmposition")
 
@@ -73556,13 +73850,13 @@ which bees and get all 3 targets if
 							tokenPriority.sprout[G] = nil
 						end
 					end
-				end, "autofarm", "prioritytokens", { Multiple = true })
+				end, "autofarm", "prioritytokens", { Multiple = true, Images = true })
 
 				farmFolder.AddDropdown("Allowed Duped Tokens", buffIconIds, true, function(n)
 					for H, G in pairs(buffIconIds) do
 						tokenPriority.duped[G] = n[H] and true or nil
 					end
-				end, "autofarm", "dupedtokens", { Multiple = true })
+				end, "autofarm", "dupedtokens", { Multiple = true, Images = true })
 
 				convertFolder.AddSwitch("Convert Honey", nil, "convert", "convertHoney")
 				convertFolder.AddSlider("Convert Honey At", nil, 1, 100, "convert", "convertHoneyAt")
@@ -73576,11 +73870,11 @@ which bees and get all 3 targets if
 				end, "convert", "standInPrecise")
 
 				convertFolder.AddSlider("Stand In Precise Crosshair At", nil, 1, 100, "convert", "standInPreciseAt")
-				controls["Coconut Convert"] = convertFolder.AddSwitch("Use Coconut To Convert", nil, "convert", "coconut")
+				controls["Coconut Convert"] = convertFolder.AddSwitch("Use Coconut To Convert", nil, "convert", "coconut", { Icon = "Coconut" })
 				convertFolder.AddSlider("Use Coconut At Percentage", nil, 1, 100, "convert", "coconutAt")
 
 				if state.beesmas then
-					convertFolder.AddSwitch("Use Snowflake To Convert", nil, "beesmas", "snowflake")
+					convertFolder.AddSwitch("Use Snowflake To Convert", nil, "beesmas", "snowflake", { Icon = "Snowflake" })
 					convertFolder.AddSlider("Use Snowflake At Percentage", nil, 1, 100, "beesmas", "snowflakeAt")
 				end
 
@@ -73595,7 +73889,13 @@ which bees and get all 3 targets if
 					table.remove(instantConvertTypes, 1)
 				end
 
-				controls["Instant Convert Type"] = convertFolder.AddDropdown("Instant Convert Type", instantConvertTypes, nil, nil, "convert", "instantType", { Multiple = true, Width = 250 })
+				controls["Instant Convert Type"] = convertFolder.AddDropdown("Instant Convert Type", instantConvertTypes, nil, nil, "convert", "instantType", {
+					Multiple = true,
+					Width = 250,
+					Images = function(name)
+						return state.menuPicture(name == "Ticket Converters" and "Ticket" or name)
+					end,
+				})
 				controls["Auto Honey Mask"] = convertFolder.AddSwitch("Auto Honey Mask For Balloon", nil, "convert", "autoHoneyMask")
 				convertFolder.AddDropdown("Default Mask", { "Demon Mask", "Diamond Mask", "Gummy Mask", "Bubble Mask", "Fire Mask" }, nil, nil, "convert", "defaultMask", { Width = 250 })
 
@@ -73612,7 +73912,7 @@ which bees and get all 3 targets if
 					convertFolder.AddSwitch("Maintain Cool Breeze When Converting", nil, "beesmas", "coolbreeze")
 				end
 
-				convertFolder.AddSwitch("Use Enzymes For Converting Balloon", nil, "convert", "useEnzymesBalloon")
+				convertFolder.AddSwitch("Use Enzymes For Converting Balloon", nil, "convert", "useEnzymesBalloon", { Icon = "Enzymes" })
 				convertFolder.AddSwitch("Reset When Converting", nil, "convert", "resetWhenConverting")
 				guidingStarFolder.AddSwitch("Auto Guiding Star", nil, "autofarm", "autoguidingstar")
 				guidingStarFolder.AddDropdown("Allowed Fields", availableFields, true, nil, "autofarm", "guidingfieldblacklist", { Field = true, Multiple = true, Blacklist = true })
@@ -73646,7 +73946,7 @@ which bees and get all 3 targets if
 				sproutFolder.AddDropdown("Sprout Rarity", { "Basic", "Rare", "Moon", "Gummy", "Epic+" }, nil, nil, "sprouts", "rarity3", { Multiple = true, Blacklist = true })
 				sproutFolder.AddSwitch("Auto Plant Sprouts", nil, "sprouts", "plant")
 				sproutFolder.AddSwitch("Collect Tokens", nil, "sprouts", "collect")
-				sproutFolder.AddDropdown("Priority Items", state.sproutItems(), nil, nil, "sprouts", "items", { Multiple = true, Width = 250 })
+				sproutFolder.AddDropdown("Priority Items", state.sproutItems(), nil, nil, "sprouts", "items", { Multiple = true, Width = 250, Images = true })
 				sproutFolder.AddSwitch("Plant During Day Only", nil, "sprouts", "plantday")
 				sproutFolder.AddSwitch("Plant During Night Only", nil, "sprouts", "plantnight")
 
@@ -73777,7 +74077,7 @@ which bees and get all 3 targets if
 					"Tunnel Bear",
 				}, nil, nil, "combat", "dmwhitelist", { Multiple = true })
 
-				Combat.AddSwitch("Auto Stingers", nil, "combat", "stingers")
+				Combat.AddSwitch("Auto Stingers", nil, "combat", "stingers", { Icon = "Stinger" })
 
 				Combat.AddDropdown("Stingers Whitelist", {
 					"Ant Challenge",
@@ -73825,6 +74125,7 @@ which bees and get all 3 targets if
 
 				Bosses.AddSwitch("Wait For Baby Love", nil, "combat", "babylove")
 				Bosses.AddSwitch("Auto Kill Tunnel Bear", nil, "combat", "killtunnelbear")
+				Bosses.AddSwitch("Use Glider For Tunnel Bear", nil, "combat", "tunnelglide", { Tooltip = "Jumps and opens the Glider again and again to\nrun faster in the tunnel. Needs the Glider,\nthe Parachute is slower than walking" })
 				Bosses.AddSwitch("Auto Kill King Beetle", nil, "combat", "killkingbeetle")
 				Bosses.AddSwitch("Auto King Beetle Amulet", nil, "amulet", "kb")
 				Bosses.AddSwitch("Auto Keep Old", nil, "amulet", "kb2")
@@ -73851,11 +74152,11 @@ which bees and get all 3 targets if
 					end
 				end, "combat", "killwindy")
 
-				controls["Auto Donate Cloud Vials"] = windyFolder.AddSwitch("Auto Donate Cloud Vials", nil, "combat", "donatevials", { Tooltip = "Auto toys also needs to be enabled" })
+				controls["Auto Donate Cloud Vials"] = windyFolder.AddSwitch("Auto Donate Cloud Vials", nil, "combat", "donatevials", { Icon = "Cloud Vial", Tooltip = "Auto toys also needs to be enabled" })
 				windyFolder.AddSlider("Min Level", nil, 1, 25, "combat", "windymin", { Left = true })
 				windyFolder.AddSlider("Max Level", nil, 1, 25, "combat", "windymax", { Left = true })
 				controls["Auto Coconut Crab"] = crabFolder.AddSwitch("Auto Kill Coconut Crab", nil, "combat", "killcrab")
-				crabFolder.AddSwitch("Auto Oil", nil, "combat", "craboil")
+				crabFolder.AddSwitch("Auto Oil", nil, "combat", "craboil", { Icon = "Oil" })
 				mondoFolder.AddSwitch("Auto Kill Mondo Chick", nil, "combat", "killmondochick")
 				mondoFolder.AddSwitch("Collect Mondo Chick Loot", nil, "combat", "lootmondo")
 				mondoFolder.AddSlider("Time To Kill Mondo Chick At (minutes)", nil, 1, 15, "combat", "mondochicktime", { Left = true })
@@ -73881,7 +74182,7 @@ which bees and get all 3 targets if
 					stickFolder.AddSwitch("Destroy Totems", nil, "stickbug", "totem")
 					stickFolder.AddSwitch("Collect Loot", nil, "stickbug", "loot")
 					stickFolder.AddSwitch("Auto Spawn", nil, "stickbug", "spawn")
-					stickFolder.AddSwitch("Use Tickets", nil, "stickbug", "tickets")
+					stickFolder.AddSwitch("Use Tickets", nil, "stickbug", "tickets", { Icon = "Ticket" })
 					stickFolder.AddSwitch("Maintain Nymph Blessing", nil, "stickbug", "maintain")
 					stickFolder.AddSwitch("Auto Stick Bug Amulet", nil, "amulet", "sb")
 					stickFolder.AddSwitch("Auto Keep Old", nil, "amulet", "sb2")
@@ -73979,7 +74280,7 @@ which bees and get all 3 targets if
 				controls.bestbluefield = questSettingsFolder.AddDropdown("Best Blue Field", state.bluefields, true, nil, "autoquest", "bestbluefield", { Field = true, Width = 250 })
 				controls.bestredfield = questSettingsFolder.AddDropdown("Best Red Field", state.redfields, true, nil, "autoquest", "bestredfield", { Field = true, Width = 250 })
 				controls.bestwhitefield = questSettingsFolder.AddDropdown("Best White Field", state.whitefields, true, nil, "autoquest", "bestwhitefield", { Field = true, Width = 250 })
-				questSettingsFolder.AddDropdown("Goo Method", { "Passive", "Gumdrops" }, nil, nil, "autoquest", "goomethod")
+				questSettingsFolder.AddDropdown("Goo Method", { "Passive", "Gumdrops" }, nil, nil, "autoquest", "goomethod", { Images = true })
 
 				if state.beesmas then
 					questSettingsFolder.AddSwitch("Do Xmas Quests", nil, "autoquest", "xmas")
@@ -73993,7 +74294,7 @@ which bees and get all 3 targets if
 					watchFlowers(n)
 				end, "autoquest", "ants")
 
-				questSettingsFolder.AddSwitch("Farm Rage Tokens", nil, "autoquest", "ragetokens")
+				questSettingsFolder.AddSwitch("Farm Rage Tokens", nil, "autoquest", "ragetokens", { Icon = "Rage" })
 				questSettingsFolder.AddSwitch("Prioritize Quest Tokens", nil, "autoquest", "questtokens", { Tooltip = "Only with Auto Quest on: goes first for all\ntokens and items that quests of the NPCs\nyou turned on need, and to their field" })
 				questSettingsFolder.AddSwitch("Farm Puffshrooms", nil, "autoquest", "puffshrooms")
 				questSettingsFolder.AddSwitch("Farm Blooms", function(n)
@@ -74007,7 +74308,7 @@ which bees and get all 3 targets if
 
 				questSettingsFolder.AddSwitch("Do Wind Shrine", nil, "autoquest", "windshrine")
 				questSettingsFolder.AddSwitch("Do Memory Match", nil, "autoquest", "memorymatch")
-				questSettingsFolder.AddSwitch("Share Jelly Beans", nil, "autoquest", "sharebeans")
+				questSettingsFolder.AddSwitch("Share Jelly Beans", nil, "autoquest", "sharebeans", { Icon = "Jelly Beans" })
 				questSettingsFolder.AddSwitch("Craft Items", nil, "autoquest", "craft")
 				questSettingsFolder.AddSwitch("Use Toys", nil, "autoquest", "toys")
 				questSettingsFolder.AddSwitch("Use Tools", nil, "autoquest", "tools")
@@ -74067,8 +74368,8 @@ which bees and get all 3 targets if
 				repeatQuestFolder.Toggle(true, true)
 				feedFolder.AddSwitch("Feed Bees", nil, "autoquest", "feedbees")
 				feedFolder.AddSwitch("Level Up Bees", nil, "autoquest", "levelbees")
-				feedFolder.AddSwitch("Purchase Treats To Level Up", nil, "autoquest", "treats")
-				feedFolder.AddSwitch("Use Royal Jelly", nil, "autoquest", "rj")
+				feedFolder.AddSwitch("Purchase Treats To Level Up", nil, "autoquest", "treats", { Icon = "Treat" })
+				feedFolder.AddSwitch("Use Royal Jelly", nil, "autoquest", "rj", { Icon = "Royal Jelly" })
 
 				feedFolder.AddDropdown("Allowed Bees To RJ", {
 					"BasicBee",
@@ -74315,8 +74616,8 @@ which bees and get all 3 targets if
 				local rewards = cfg.planters.rewards
 				monthlyFolder.AddLabel("Warning: Deleting atlasplanters.json will reset all timers.")
 				controls["Auto Monthly Rewards"] = monthlyFolder.AddSwitch("Auto Monthly Rewards", nil, rewards, "enabled")
-				monthlyFolder.AddSwitch("Farm Super Smoothie", nil, rewards, "smoothie", { Tooltip = "This will plant POP in Bamboo Field" })
-				monthlyFolder.AddSwitch("Farm Swirled Wax", nil, rewards, "swirledwax")
+				monthlyFolder.AddSwitch("Farm Super Smoothie", nil, rewards, "smoothie", { Icon = "Super Smoothie", Tooltip = "This will plant POP in Bamboo Field" })
+				monthlyFolder.AddSwitch("Farm Swirled Wax", nil, rewards, "swirledwax", { Icon = "Swirled Wax" })
 
 				controls["Swirled Wax Planters"] = monthlyFolder.AddDropdown("Swirled Wax Planters", {
 					"Plastic Planter",
@@ -74330,7 +74631,7 @@ which bees and get all 3 targets if
 					"Petal Planter",
 				}, nil, nil, rewards, "swirledwaxp", { Planter = true, Multiple = true })
 
-				monthlyFolder.AddSwitch("Farm Caustic Wax", nil, rewards, "causticwax")
+				monthlyFolder.AddSwitch("Farm Caustic Wax", nil, rewards, "causticwax", { Icon = "Caustic Wax" })
 
 				controls["Caustic Wax Planters"] = monthlyFolder.AddDropdown("Caustic Wax Planters", {
 					"Plastic Planter",
@@ -74531,19 +74832,19 @@ which bees and get all 3 targets if
 					"Loaded Dice",
 					"Field Dice",
 					"Glitter",
-				}, nil, nil, "boosters", "allowed", { Multiple = true })
+				}, nil, nil, "boosters", "allowed", { Multiple = true, Images = true })
 
 				Boosters.AddSlider("Minimum Field Boost To Farm", nil, 1, 4, "boosters", "min", { Left = true })
 				Boosters.AddSlider("Wanted Field Boost", nil, 1, 4, "boosters", "wanted", { Left = true })
-				Dispensers.AddSwitch("Auto Blueberry Dispenser", nil, "dispensers", "blueberry", { Group = true })
-				Dispensers.AddSwitch("Auto Honey Dispenser", nil, "dispensers", "honey", { Group = true })
-				Dispensers.AddSwitch("Auto Strawberry Dispenser", nil, "dispensers", "strawberry", { Group = true })
-				Dispensers.AddSwitch("Auto Treat Dispenser", nil, "dispensers", "treat", { Group = true })
-				Dispensers.AddSwitch("Auto Coconut Dispenser", nil, "dispensers", "coconut")
-				controls["Auto Ant Pass Dispenser"] = Dispensers.AddSwitch("Auto Ant Pass Dispenser", nil, "dispensers", "antpass")
-				controls["Auto Robo Pass Dispenser"] = Dispensers.AddSwitch("Auto Robo Pass Dispenser", nil, "dispensers", "robopass")
-				controls["Auto Royal Jelly Dispenser"] = Dispensers.AddSwitch("Auto Royal Jelly Dispenser", nil, "dispensers", "royaljelly", { Cannon = true })
-				controls["Auto Glue Dispenser"] = Dispensers.AddSwitch("Auto Glue Dispenser", nil, "dispensers", "glue")
+				Dispensers.AddSwitch("Auto Blueberry Dispenser", nil, "dispensers", "blueberry", { Icon = "Blueberry", Group = true })
+				Dispensers.AddSwitch("Auto Honey Dispenser", nil, "dispensers", "honey", { Icon = "Honey", Group = true })
+				Dispensers.AddSwitch("Auto Strawberry Dispenser", nil, "dispensers", "strawberry", { Icon = "Strawberry", Group = true })
+				Dispensers.AddSwitch("Auto Treat Dispenser", nil, "dispensers", "treat", { Icon = "Treat", Group = true })
+				Dispensers.AddSwitch("Auto Coconut Dispenser", nil, "dispensers", "coconut", { Icon = "Coconut" })
+				controls["Auto Ant Pass Dispenser"] = Dispensers.AddSwitch("Auto Ant Pass Dispenser", nil, "dispensers", "antpass", { Icon = "Ant Pass" })
+				controls["Auto Robo Pass Dispenser"] = Dispensers.AddSwitch("Auto Robo Pass Dispenser", nil, "dispensers", "robopass", { Icon = "Robo Pass" })
+				controls["Auto Royal Jelly Dispenser"] = Dispensers.AddSwitch("Auto Royal Jelly Dispenser", nil, "dispensers", "royaljelly", { Icon = "Royal Jelly", Cannon = true })
+				controls["Auto Glue Dispenser"] = Dispensers.AddSwitch("Auto Glue Dispenser", nil, "dispensers", "glue", { Icon = "Glue" })
 
 				local donateIconIds = {
 					Treat = "2028574353",
@@ -74565,7 +74866,7 @@ which bees and get all 3 targets if
 					for l, G in pairs(donateIconIds) do
 						H[G] = n[l] and true or nil
 					end
-				end, "memorymatch", "blacklist", { Multiple = true, Width = 250 })
+				end, "memorymatch", "blacklist", { Multiple = true, Width = 250, Images = true })
 
 				memoryMatchFolder.AddSwitch("Auto Memory Match", nil, "memorymatch", "basic")
 				memoryMatchFolder.AddSwitch("Auto Mega Memory Match", nil, "memorymatch", "mega")
@@ -74624,7 +74925,7 @@ which bees and get all 3 targets if
 				}, 135, "Materials")
 
 				controls["Auto Sticker Stacker"] = Stickers.AddSwitch("Auto Sticker Stacker", nil, "toys", "stickerstacker")
-				Stickers.AddDropdown("Stack Method", { "Tickets", "Stickers" }, nil, nil, "toys", "stackmethod")
+				Stickers.AddDropdown("Stack Method", { "Tickets", "Stickers" }, nil, nil, "toys", "stackmethod", { Images = true })
 				local stackDropdown = nil
 
 				stackDropdown = Stickers.AddDropdown("Manage Stacker Stickers", nil, nil, function(n)
@@ -74747,7 +75048,7 @@ which bees and get all 3 targets if
 					"Gifted Gold Egg",
 					"Gifted Diamond Egg",
 					"Gifted Mythic Egg",
-				}, nil, nil, "toys", "printereggs", { Multiple = true })
+				}, nil, nil, "toys", "printereggs", { Multiple = true, Images = true })
 
 				controls["Hidden Stickers"] = Stickers.AddSwitch("Auto Collect Hidden Stickers", nil, "toys", "hiddenstickers")
 			end
@@ -74859,7 +75160,7 @@ which bees and get all 3 targets if
 
 				local itemDropdown = blenderFolder.AddDropdown("Blender Item", recipeNames, nil, function(value)
 					pickedRecipe = recipeByName[value] or pickedRecipe
-				end, nil, nil, { Width = 250 })
+				end, nil, nil, { Width = 250, Images = true })
 				itemDropdown.SetValue(recipeNames[1])
 
 				blenderFolder.AddTextBox("Amount (default 1)", function(value)
@@ -74974,6 +75275,15 @@ which bees and get all 3 targets if
 						nameLabel.Position = UDim2.new(0, 20, 0, 0)
 						nameLabel.Size = UDim2.new(1, -156, 1, 0)
 						nameLabel.Parent = row
+
+						state.showPicture(row, function()
+							return state.menuPicture(Viet69Blender.pretty(entry.item))
+						end, function()
+							return UDim2.new(0, 20, 0.5, -7.5)
+						end, function()
+							nameLabel.Position = UDim2.new(0, 39, 0, 0)
+							nameLabel.Size = UDim2.new(1, -175, 1, 0)
+						end)
 
 						local amountBox = Instance.new("TextBox")
 						amountBox.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
@@ -75807,7 +76117,7 @@ which bees and get all 3 targets if
 
 				local bitterberrySlider = nil
 				local beeTypesDropdown = nil
-				Hive.AddSwitch("Feed Neonberry", nil, "hive", "neonberry")
+				Hive.AddSwitch("Feed Neonberry", nil, "hive", "neonberry", { Icon = "Neonberry" })
 
 				Hive.AddDropdown("Feed Type", { "Bitterberry", "Royal Jelly" }, nil, function(n)
 					if bitterberrySlider and n == "Royal Jelly" then
@@ -75817,7 +76127,7 @@ which bees and get all 3 targets if
 						beeTypesDropdown.SetVisible(false)
 						bitterberrySlider.SetVisible(true)
 					end
-				end, "hive", "feedtype")
+				end, "hive", "feedtype", { Images = true })
 
 				bitterberrySlider = Hive.AddSlider("Bitterberry Feed Amount", nil, 1, 200, "hive", "amount", { Left = true })
 				beeTypesDropdown = Hive.AddDropdown("Bee Types", beeTypes, nil, nil, "hive", "beetypes", { Multiple = true })
@@ -76610,7 +76920,7 @@ more accurate dodging]],
 				rbcQuestFolder.AddDropdown("Best Blue Field", state.bluefields, true, nil, "rbc", "bestbluefield", { Field = true, Width = 250 })
 				rbcQuestFolder.AddDropdown("Best Red Field", state.redfields, true, nil, "rbc", "bestredfield", { Field = true, Width = 250 })
 				rbcQuestFolder.AddDropdown("Best White Field", state.whitefields, true, nil, "rbc", "bestwhitefield", { Field = true, Width = 250 })
-				rbcQuestFolder.AddDropdown("Goo Method", { "Passive", "Gumdrops" }, nil, nil, "rbc", "goomethod")
+				rbcQuestFolder.AddDropdown("Goo Method", { "Passive", "Gumdrops" }, nil, nil, "rbc", "goomethod", { Images = true })
 
 				rbcGooFolder.AddSwitch("Custom Goo Fields", nil, "rbc", "goofieldenabled", {
 					Tooltip = "Goo quests are farmed in the field chosen for the active hive\n(Red/Blue/White Hive). Hives without a choice use the old behavior.",
@@ -78309,7 +78619,7 @@ startAtlas = function()
 	-- year, month, day, number of the update that day. Raise it with every update: when several copies
 	-- are started, the one with the highest number stays
 	-- edition: main and Maximus count on their own, so between these two the one that was started last stays
-	local thisCopy = { build = 26123002, edition = "main" }
+	local thisCopy = { build = 26123008, edition = "main" }
 
 	thisCopy.tell = function(message)
 		warn("Atlas: " .. message)
