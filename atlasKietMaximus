@@ -651,6 +651,8 @@ local cfg = {
 		rerollupgmax = 2,
 		rerollbees = false,
 		rerollbeesmax = 2,
+		combobees = true,
+		questupgrades = true,
 		materialsenabled = false,
 		materials = false,
 		stoproundend = false,
@@ -67066,6 +67068,630 @@ do
 
 	local rbcAmuletCheck
 
+	-- Hive Combos work in the challenge too, but only once all bees of one are in the run. The game offers random bees,
+	-- so those that finish or continue a combo of the hive are taken first
+	rbc.setupCombos = function()
+		-- the bees of the hive by place ("x,y"), and the combos they make: { name, bonus, keys }
+		local bees, combos = {}, {}
+		local readAt = -math.huge
+		-- places of the bees in this run. sure: those picked here that can't be mixed up with another one
+		local run, sure = {}, {}
+		local told = {}
+		local offered = {}
+		local quests, questsAt, bought = {}, -math.huge, {}
+
+		local function plain(name)
+			return (string.gsub(string.gsub(string.lower(tostring(name)), "%s*bee%s*$", ""), "[^%a]", ""))
+		end
+
+		local function readHive()
+			if os.clock() - readAt < 15 then
+				return
+			end
+
+			readAt = os.clock()
+			local found, list = {}, {}
+
+			for column, rows in pairs(gameApi:Cache("Honeycomb")) do
+				local x = string.match(tostring(column), "^x(%d+)$")
+
+				for row, bee in pairs(x and rows or {}) do
+					local y = string.match(tostring(row), "^y(%d+)$")
+
+					if y and type(bee) == "table" and bee.Type then
+						local entry = { type = plain(bee.Type), gifted = table.find(bee.Traits or {}, "Gifted") ~= nil, level = tonumber(bee.Lvl) }
+
+						for id, amount in pairs(bee.Mutas or {}) do
+							local ok, text = pcall(secureCall, gameApi.BeeMutations.Description, id, amount)
+							entry.mutation = ok and string.lower(tostring(text)) or "?"
+						end
+
+						for _, equip in ipairs(bee.Equips or {}) do
+							local ok, def = pcall(secureCall, equip.GetTypeDef, equip)
+							entry.equip = ok and type(def) == "table" and string.lower(tostring(def.DisplayName)) or "?"
+						end
+
+						found[x .. "," .. y] = entry
+					end
+				end
+			end
+
+			for _, item in ipairs((state.findCombos())) do
+				for _, slots in ipairs(item.all or { item.slots }) do
+					local keys = {}
+
+					for _, place in ipairs(slots) do
+						table.insert(keys, place.x .. "," .. place.y)
+					end
+
+					table.insert(list, { name = item.combo.name, bonus = item.combo.bonus, keys = keys })
+				end
+			end
+
+			-- the hive can't change during a run, so fewer would only mean that a part of it is hidden
+			if next(run) == nil or #list >= #combos then
+				bees, combos = found, list
+			end
+		end
+
+		-- a place in the hive, however the game writes it down
+		local function placeOf(value)
+			local x, y = nil, nil
+
+			if type(value) == "string" then
+				x, y = string.match(value, "^%a*(%d+)%s*[,_%-%sy]+(%d+)$")
+			elseif type(value) == "table" then
+				x, y = value.X or value.x or value[1], value.Y or value.y or value[2]
+			end
+
+			x, y = tonumber(x), tonumber(y)
+			local key = x and y and x .. "," .. y
+			return key and bees[key] and key or nil
+		end
+
+		-- lists of places in what the game tells about the run
+		local function listsIn(value, path, lists, depth)
+			if type(value) ~= "table" or depth > 4 then
+				return lists
+			end
+
+			local keys, whole = {}, true
+
+			for _, entry in ipairs(value) do
+				local key = placeOf(entry)
+
+				if key then
+					table.insert(keys, key)
+				else
+					whole = false
+				end
+			end
+
+			for name, entry in pairs(#keys == 0 and value or {}) do
+				local x = string.match(tostring(name), "^x(%d+)$")
+
+				for row, there in pairs(x and type(entry) == "table" and entry or {}) do
+					local y = string.match(tostring(row), "^y(%d+)$")
+
+					if y and there and bees[x .. "," .. y] then
+						whole = true
+						table.insert(keys, x .. "," .. y)
+					end
+				end
+
+				local key = type(name) == "string" and entry and placeOf(name)
+
+				if key then
+					whole = true
+					table.insert(keys, key)
+				end
+			end
+
+			if whole and #keys > 0 then
+				table.insert(lists, { path = string.lower(path), keys = keys })
+			end
+
+			for name, entry in pairs(value) do
+				listsIn(entry, path .. "." .. tostring(name), lists, depth + 1)
+			end
+
+			return lists
+		end
+
+		local function isOffer(path)
+			return string.find(path, "option") or string.find(path, "offer") or string.find(path, "choice") or string.find(path, "reroll")
+		end
+
+		-- the bees in the run: from the game, from their pictures in the list, and from what was picked here
+		local function readRun()
+			local icons = {}
+
+			for _, child in ipairs(rbc.frame.MainFrame.BeeLog:GetChildren()) do
+				if child.Name == "BIcon" then
+					table.insert(icons, child)
+				end
+			end
+
+			local number = tonumber(string.match(rbc.frame.MainFrame.ActiveBeesTxt.Text, "%d+")) or 0
+
+			if #icons == 0 and number == 0 then
+				-- a new run
+				run, sure, told = {}, {}, {}
+				readHive()
+				return
+			end
+
+			readHive()
+
+			for _, list in ipairs(listsIn(rbc.ServerRun(), "", {}, 0)) do
+				local fits = (#list.keys == #icons or #list.keys == number) and not isOffer(list.path)
+				local places, known = {}, false
+
+				for _, key in ipairs(list.keys) do
+					places[key] = true
+				end
+
+				for key in pairs(sure) do
+					known = true
+					fits = fits and places[key]
+				end
+
+				if fits and (known or string.find(list.path, "active") or string.find(list.path, "picked") or string.find(list.path, "chosen") or string.find(list.path, "bees$")) then
+					run = places
+					return
+				end
+			end
+
+			-- how many of each kind, by their faces
+			local faces, counts, all = {}, {}, #icons > 0
+
+			pcall(function()
+				for _, model in ipairs(ReplicatedStorage.BeeModels:GetChildren()) do
+					local face = model:FindFirstChild("FaceTexture")
+					local id = face and string.match(face.Texture, "%d+")
+
+					if id then
+						-- the same face twice says nothing
+						faces[id] = faces[id] == nil and plain(model.Name) or false
+					end
+				end
+			end)
+
+			for _, icon in ipairs(icons) do
+				local kind = faces[string.match(tostring(icon.Image), "%d+") or ""]
+
+				if kind then
+					counts[kind] = (counts[kind] or 0) + 1
+				else
+					all = false
+				end
+			end
+
+			local places, owned, picked = {}, {}, {}
+			local rest = table.clone(counts)
+
+			for key, bee in pairs(bees) do
+				owned[bee.type] = (owned[bee.type] or 0) + 1
+
+				if run[key] then
+					picked[bee.type] = (picked[bee.type] or 0) + 1
+				end
+			end
+
+			for key, bee in pairs(bees) do
+				local count = counts[bee.type] or 0
+
+				if count >= owned[bee.type] or run[key] and (not all or picked[bee.type] <= count) then
+					places[key] = true
+					rest[bee.type] = (rest[bee.type] or 0) - 1
+				end
+			end
+
+			-- picked by somebody else, one of several that look the same: most likely one of a combo when most of them are
+			for kind, count in pairs(rest) do
+				local others, used = {}, {}
+
+				for key, bee in pairs(count > 0 and bees or {}) do
+					if bee.type == kind and not places[key] then
+						table.insert(others, key)
+					end
+				end
+
+				table.sort(others)
+
+				for _, key in ipairs(others) do
+					for _, combo in ipairs(combos) do
+						if table.find(combo.keys, key) then
+							table.insert(used, key)
+							break
+						end
+					end
+				end
+
+				if #used * 2 >= #others then
+					for i = 1, math.min(count, #used) do
+						places[used[i]] = true
+					end
+				end
+			end
+
+			run = places
+		end
+
+		-- whether the card shows the picture of a combo. nil: no card has one
+		local function comboMark(card)
+			local mark = nil
+
+			for _, object in ipairs(card:GetDescendants()) do
+				if object:IsA("GuiObject") then
+					local text = object:IsA("TextLabel") and string.lower(object.Text) or ""
+
+					if string.find(string.lower(object.Name), "combo", 1, true) or string.find(text, "combo", 1, true) then
+						local shown = not object:IsA("ImageLabel") or object.ImageTransparency < 1
+						local part = object
+
+						while shown and part and part ~= card do
+							shown = part.Visible
+							part = part.Parent
+						end
+
+						if shown then
+							return true
+						end
+
+						mark = false
+					end
+				end
+			end
+
+			return mark
+		end
+
+		-- the places a card can be about
+		local function placesOf(card)
+			local text = string.lower(card.Text1.Text)
+			local about = string.lower(card.Text2.Text)
+			local kind = plain((string.gsub(text, "%(.*$", "")))
+			local level = tonumber(string.match(text, "lvl%s*(%d+)"))
+			local list = {}
+
+			for key, bee in pairs(bees) do
+				if bee.type == kind and not run[key] then
+					table.insert(list, key)
+				end
+			end
+
+			local function narrow(check)
+				local fewer = {}
+
+				for _, key in ipairs(list) do
+					if check(bees[key]) then
+						table.insert(fewer, key)
+					end
+				end
+
+				list = #fewer > 0 and fewer or list
+			end
+
+			narrow(function(bee)
+				return bee.gifted == (string.find(text, "★", 1, true) ~= nil)
+			end)
+			narrow(function(bee)
+				return bee.level == level
+			end)
+			narrow(function(bee)
+				return (bee.mutation == nil) == (string.find(about, "mutation: none", 1, true) ~= nil)
+			end)
+			narrow(function(bee)
+				return (bee.equip == nil) == (string.find(about, "beequip: none", 1, true) ~= nil)
+			end)
+			narrow(function(bee)
+				return bee.mutation ~= nil and string.find(about, bee.mutation, 1, true) ~= nil
+			end)
+			narrow(function(bee)
+				return bee.equip ~= nil and string.find(about, bee.equip, 1, true) ~= nil
+			end)
+
+			return list, kind
+		end
+
+		-- how many bees a combo still needs, and how many it has
+		local function missing(combo)
+			local left = 0
+
+			for _, key in ipairs(combo.keys) do
+				left += run[key] and 0 or 1
+			end
+
+			return left, #combo.keys - left
+		end
+
+		-- names of the combos that work in this run now
+		local function working()
+			local names, count = {}, 0
+
+			for _, combo in ipairs(combos) do
+				if missing(combo) == 0 and not names[combo.name] then
+					names[combo.name] = combo
+					count += 1
+				end
+			end
+
+			return names, count
+		end
+
+		-- what the window looks like, for "Copy RBC Info"
+		local function describe(cards)
+			local lines = { "Active text: " .. tostring(rbc.frame.MainFrame.ActiveBeesTxt.Text) }
+
+			local function add(...)
+				if #lines < 220 then
+					table.insert(lines, table.concat({ ... }, " "))
+				end
+			end
+
+			for _, combo in ipairs(combos) do
+				local left, has = missing(combo)
+				add("Combo:", combo.name, "has", tostring(has), "misses", tostring(left), "at", table.concat(combo.keys, " "))
+			end
+
+			for _, icon in ipairs(rbc.frame.MainFrame.BeeLog:GetChildren()) do
+				if icon.Name == "BIcon" then
+					add("Bee in the run:", tostring(icon.Image))
+				end
+			end
+
+			for _, card in ipairs(cards) do
+				add("Card", card.Name, ":", string.gsub(card.Text1.Text .. " / " .. card.Text2.Text, "\n", " ") .. "", "places", table.concat(offered[card] and offered[card].places or {}, " "))
+
+				for _, object in ipairs(card:GetDescendants()) do
+					if object:IsA("GuiObject") then
+						add("  ", object.ClassName, object.Name, "visible", tostring(object.Visible), object:IsA("ImageLabel") and object.Image or "")
+					end
+				end
+			end
+
+			local function data(value, name, depth)
+				if type(value) == "table" and depth < 5 then
+					for key, entry in pairs(value) do
+						data(entry, name .. "." .. tostring(key), depth + 1)
+					end
+				else
+					add("Data", name, "=", tostring(value))
+				end
+			end
+
+			data(rbc.ServerRun(), "run", 0)
+			return table.concat(lines, "\n")
+		end
+
+		-- For each offered bee that has to do with a combo: its place in the order of priorities, low is first.
+		-- order: the usual priorities by name
+		local function rate(buttons, order)
+			readRun()
+			offered = {}
+			local cards, ranks = {}, {}
+
+			for _, card in ipairs(buttons) do
+				if string.find(card.Name, "Button") and card.Visible then
+					table.insert(cards, card)
+				end
+			end
+
+			table.sort(cards, function(a, b)
+				return (tonumber(string.match(a.Name, "%d+")) or 1) < (tonumber(string.match(b.Name, "%d+")) or 1)
+			end)
+
+			local marks = false
+
+			for _, card in ipairs(cards) do
+				local places, kind = placesOf(card)
+				local ok, mark = pcall(comboMark, card)
+				offered[card] = { places = places, kind = kind, mark = ok and mark or nil }
+				marks = marks or ok and mark ~= nil
+			end
+
+			-- the game may tell which bees these are
+			for _, list in ipairs(listsIn(rbc.ServerRun(), "", {}, 0)) do
+				local fits = #list.keys == #cards
+
+				for i, key in ipairs(fits and list.keys or {}) do
+					fits = fits and not run[key] and bees[key].type == offered[cards[i]].kind
+				end
+
+				if fits then
+					for i, key in ipairs(list.keys) do
+						offered[cards[i]].places = { key }
+					end
+				end
+			end
+
+			for _, card in ipairs(cards) do
+				local info = offered[card]
+				local usual = order[string.match(card.Text1.Text, "(%a+) Bee") or ""]
+				local best = nil
+
+				for _, combo in ipairs(combos) do
+					local left, has = missing(combo)
+					local share, place = 0, nil
+
+					for _, key in ipairs(info.places) do
+						if not run[key] and table.find(combo.keys, key) then
+							share += 1 / #info.places
+							place = key
+						end
+					end
+
+					if place and #info.places > 1 and has > 0 and marks then
+						-- several bees look like this one, the picture tells which it is
+						share = info.mark and 1 or 0
+					end
+
+					local rank = nil
+
+					if share < 0.3 then
+						rank = nil
+					elseif left == 1 then
+						rank = 1.2 + (1 - share) * 0.1
+					elseif has > 0 then
+						rank = 1.4 + left * 0.05 + (1 - share) * 0.2
+					else
+						rank = usual and usual - 0.5 or 40 + left
+					end
+
+					if rank and (not best or rank < best) then
+						best = rank
+						info.combo, info.left, info.place = combo, left - 1, place
+					end
+				end
+
+				if not best and info.mark then
+					best = 1.7
+				end
+
+				ranks[card] = best
+			end
+
+			pcall(function()
+				rbc.info = describe(cards)
+			end)
+
+			return ranks
+		end
+
+		rbc.RateBees = function(buttons, order)
+			if not cfg.rbc.combobees then
+				return {}
+			end
+
+			local ok, ranks = pcall(rate, buttons, order)
+
+			if not ok and not rbc.comboerror then
+				rbc.comboerror = true
+				logger.log("RBC: can't tell which bees belong to a Hive Combo:", ranks)
+			end
+
+			return ok and ranks or {}
+		end
+
+		-- this offered bee was taken
+		rbc.TookBee = function(card)
+			local info = offered[card]
+
+			if not cfg.rbc.combobees or not info then
+				return
+			end
+
+			local place = info.place
+
+			-- one that belongs to no combo, when it can't be told which of them it is
+			for _, key in ipairs(place and {} or info.places) do
+				local used = false
+
+				for _, combo in ipairs(combos) do
+					used = used or table.find(combo.keys, key) ~= nil
+				end
+
+				if not place or not used then
+					place = key
+				end
+			end
+
+			if place then
+				run[place] = true
+				sure[place] = #info.places == 1 or nil
+			end
+
+			if info.combo then
+				logger.log("RBC: took", card.Text1.Text, "for the Hive Combo", info.combo.name .. ",", info.left, "more needed")
+			end
+
+			for name, combo in pairs((working())) do
+				if not told[name] then
+					told[name] = true
+					logger.log("RBC: Hive Combo active:", name)
+					ui.Notify("RBC", "Hive Combo active: " .. name .. "\n" .. combo.bonus)
+				end
+			end
+		end
+
+		-- Monetize gives a Cog for every working combo in every round, so it has to pay back in time
+		rbc.MonetizePays = function(title, round)
+			if not string.find(title, "Monetize", 1, true) then
+				return false
+			end
+
+			local ok, count = pcall(function()
+				readRun()
+				return select(2, working())
+			end)
+
+			return ok and count > 0 and (round or 1) + 10 / count <= 20
+		end
+
+		-- whether a quest asks to buy this upgrade
+		rbc.QuestWants = function(name)
+			if not cfg.rbc.questupgrades or name == "" or bought[name] and os.clock() - bought[name] < 120 then
+				return false
+			end
+
+			if os.clock() - questsAt > 10 then
+				questsAt = os.clock()
+				quests = {}
+
+				pcall(function()
+					local cache = gameApi:Cache()
+
+					for _, active in ipairs(cache.Quests.Active) do
+						pcall(function()
+							local quest = secureCall(gameApi.Quests.Get, nil, active.Name)
+							local tasks = quest.Tasks
+
+							if type(tasks) == "function" then
+								tasks = secureCall(tasks, cache)
+							end
+
+							for k, done in pairs(secureCall(gameApi.Quests.Progress, nil, quest.Name or active.Name, cache)) do
+								local text = tasks[k].Description
+
+								if type(text) == "function" then
+									text = secureCall(text, cache)
+								end
+
+								text = string.lower(tostring(text))
+
+								if type(done) == "table" and type(done[1]) == "number" and done[1] < 1 and string.find(text, "upgrade", 1, true) and string.find(text, "robo", 1, true) then
+									table.insert(quests, text)
+								end
+							end
+						end)
+					end
+				end)
+			end
+
+			local word = "%f[%w]" .. string.gsub(string.lower(name), "%p", "%%%0") .. "%f[%W]"
+
+			for _, text in ipairs(quests) do
+				if string.find(text, word) then
+					return true
+				end
+			end
+
+			return false
+		end
+
+		rbc.BoughtForQuest = function(name)
+			bought[name] = os.clock()
+			questsAt = -math.huge
+		end
+
+		state.rbcInfo = function()
+			return rbc.info
+		end
+	end
+
+	rbc.setupCombos()
+
 	-- Robo Bear's options change with events (quests, presents, stickers), so go by what they say.
 	-- fallback is the number of the option to take when none of them stands out
 	rbc.PickOption = function(optionFrame, fallback)
@@ -67333,6 +67959,8 @@ do
 						roundBeeList = Viet69DecodeRound(cfg.rbc.roundbees[tostring(pickedCount + 1)])
 					end
 
+					local comboRanks = rbc.RateBees(beeSelectScreen.ButtonFrame:GetChildren(), rbc[string.lower(cfg.rbc.preset) .. "bees"])
+
 					for _, child in ipairs(beeSelectScreen.ButtonFrame:GetChildren()) do
 						if not (not string.find(child.Name, "Button") or not child.Visible) then
 							local text = child.Text1.Text
@@ -67353,6 +67981,12 @@ do
 									end
 								end
 							end
+
+							-- after Digital Bee and the bees set for this round
+							if comboRanks[child] and not (v138 and v138 <= 1) then
+								v138 = comboRanks[child]
+							end
+
 							local hasBeequip = string.find(child.Text2.Text, "Beequip: None") == nil
 							local hasMutation = string.find(child.Text2.Text, "Mutation: None") == nil
 
@@ -67431,20 +68065,26 @@ do
 					while not (text ~= rbc.frame.MainFrame.ActiveBeesTxt.Text or not (os.clock() - now < 2)) do
 						RunService.Heartbeat:Wait()
 					end
+
+					if v134 and text ~= rbc.frame.MainFrame.ActiveBeesTxt.Text then
+						rbc.TookBee(v134.button)
+					end
 				end
 
-				if not (not upgradeSelectScreen.Visible or not cfg.rbc.cogupgrades and not cfg.rbc.upgradesenabled) then
+				if not (not upgradeSelectScreen.Visible or not cfg.rbc.cogupgrades and not cfg.rbc.upgradesenabled and not cfg.rbc.questupgrades) then
 					local canRerollUpgrades = true
 
 					for _, child in ipairs(upgradeSelectScreen.ButtonFrame:GetChildren()) do
 						if not (not string.find(child.Name, "Button") or not child.Visible or not child.TextTitle.Visible) then
-							local pickUpgrade = cfg.rbc.cogupgrades and not child.FadeOut.Visible and findMatch(rbc.cogupgrades, child.TextTitle.Text)
+							local roundNumber = tonumber(string.match(box.TitleBar.Title.Text, "%d+"))
+							local pickUpgrade = cfg.rbc.cogupgrades and not child.FadeOut.Visible and (findMatch(rbc.cogupgrades, child.TextTitle.Text) or rbc.MonetizePays(child.TextTitle.Text, roundNumber))
+							local upgradeName = string.gsub(string.gsub(string.match(child.TextTitle.Text, "%[.-%]") or "", "%[", ""), "%]", "")
+							local forQuest = rbc.QuestWants(upgradeName)
 
-							if not pickUpgrade and not (not cfg.rbc.upgradesenabled or not cfg.rbc.upgrades) then
-								local roundNumber = tonumber(string.match(box.TitleBar.Title.Text, "%d+"))
-								local upgradeLevel = tonumber(string.match(child.TextTitle.Text, "LVL (%d+)"))
-								local upgradeName = string.gsub(string.gsub(string.match(child.TextTitle.Text, "%[.-%]") or "", "%[", ""), "%]", "")
-								local upgradeSettings = cfg.rbc.upgrades[upgradeName]
+							if not pickUpgrade and (forQuest or not (not cfg.rbc.upgradesenabled or not cfg.rbc.upgrades)) then
+								local upgradeLevel = tonumber(string.match(child.TextTitle.Text, "LVL (%d+)")) or forQuest and 1
+								-- a quest wants it: also locked until there are enough Cogs
+								local upgradeSettings = forQuest and { true, true, 100, false } or cfg.rbc.upgrades[upgradeName]
 
 								if not upgradeLevel or not roundNumber then
 									logger.warn("Failed to get info for", upgradeName, "Level:", upgradeLevel, "Round:", roundNumber)
@@ -67478,6 +68118,11 @@ do
 									end
 								end
 
+								if forQuest then
+									logger.log("RBC: a quest asks for the upgrade", upgradeName)
+									rbc.BoughtForQuest(upgradeName)
+								end
+
 								local now = os.clock()
 								rbc.upgrade = now
 								gameApi:Event("RoboBearUpgradeSelect", tonumber(string.match(child.Name, "%d+")) or 1)
@@ -67489,7 +68134,7 @@ do
 						end
 					end
 
-					if not (not canRerollUpgrades or not cfg.rbc.rerollupgrades or not box.RerollButton.Visible or box.RerollButton.BackgroundTransparency ~= 0 or not ((rbc.rerollupground == box.TitleBar.Title.Text and rbc.rerollupg or 0) < cfg.rbc.rerollupgmax)) then
+					if not (not canRerollUpgrades or not cfg.rbc.rerollupgrades or not cfg.rbc.cogupgrades and not cfg.rbc.upgradesenabled or not box.RerollButton.Visible or box.RerollButton.BackgroundTransparency ~= 0 or not ((rbc.rerollupground == box.TitleBar.Title.Text and rbc.rerollupg or 0) < cfg.rbc.rerollupgmax)) then
 						if rbc.reroll then
 							local reroll = rbc.reroll
 							local sinceUpgradeReroll = os.clock() - reroll
@@ -71809,7 +72454,8 @@ state.findCombos = function()
 			end
 
 			if slots and #missing == 0 then
-				found = found or { combo = combo, slots = slots }
+				found = found or { combo = combo, slots = slots, all = {} }
+				table.insert(found.all, slots)
 			elseif slots and #missing == 1 and not near then
 				near = { combo = combo, need = missing[1].need, place = missing[1].place }
 			end
@@ -75179,6 +75825,30 @@ which bees and get all 3 targets if
 				rbcFolder.AddSlider("Minimum Round", nil, 1, 15, "rbc", "precisemin", { Left = true })
 				rbcFolder.AddSwitch("Reroll Bees For Digital", nil, "rbc", "rerollbees")
 				rbcFolder.AddSlider("Maximum Rerolls", nil, 0, 5, "rbc", "rerollbeesmax", { Left = true })
+				rbcFolder.AddSwitch("Finish Hive Combos", nil, "rbc", "combobees", {
+					Tooltip = "Takes bees that finish or continue a Hive Combo\nof your hive first, it works once all of them are\nin the run. Digital Bee and Round Bee Priority\nstill go before that",
+				})
+
+				rbcFolder.AddButton("Copy RBC Info", function()
+					local text = state.rbcInfo and state.rbcInfo()
+					local copy = setclipboard or toclipboard
+
+					if not text then
+						ui.Notify("RBC Info", "Nothing yet. Let Auto RBC choose bees first")
+						return
+					end
+
+					text = "Version " .. tostring(thisCopy.name) .. "\n" .. text
+
+					if copy and pcall(copy, text) then
+						ui.Notify("RBC Info", "Copied, paste it wherever you want to send it")
+					elseif pcall(writefile, "atlas/rbc-info.txt", text) then
+						ui.Notify("RBC Info", "Saved as atlas/rbc-info.txt")
+					else
+						ui.Notify("RBC Info", "Your executor can't copy or save text")
+					end
+				end, 120)
+
 				rbcFolder.AddSwitch("Kill Gold Cogmowers", nil, "rbc", "goldcogmowers")
 				rbcFolder.AddSwitch("Show Gold Cogmower Field", nil, "rbc", "showgoldfield", {
 					Tooltip = "Shows which fields Gold Cogmowers and Cogmowers are in,\nwith the distance to the nearest Gold Cogmower.",
@@ -75852,7 +76522,12 @@ more accurate dodging]],
 				rbcQuestFolder.AddSwitch("Reroll If Hive Color Not Met", nil, "rbc", "rerollquests")
 				rbcQuestFolder.AddSlider("Minimum Round For Reroll", nil, 4, 25, "rbc", "rerollmin", { Left = true })
 				rbcQuestFolder.Toggle(true, true)
-				rbcUpgradeFolder.AddSwitch("Buy Cog Upgrades", nil, "rbc", "cogupgrades")
+				rbcUpgradeFolder.AddSwitch("Buy Cog Upgrades", nil, "rbc", "cogupgrades", {
+					Tooltip = "Upgrades that give Cogs every round.\nMonetize only while a Hive Combo works\nand there is time for it to pay back",
+				})
+				rbcUpgradeFolder.AddSwitch("Buy Upgrades For Quests", nil, "rbc", "questupgrades", {
+					Tooltip = "Buys an upgrade once when one of your quests\nasks for it, like Autocomplete and DDoS for\nRobo Bear's Party Cake",
+				})
 				controls["Auto Buy Upgrades"] = rbcUpgradeFolder.AddSwitch("Auto Buy Upgrades", nil, "rbc", "upgradesenabled")
 				rbcUpgradeFolder.AddSwitch("Reroll After Buying", nil, "rbc", "rerollupgrades")
 				rbcUpgradeFolder.AddSlider("Maximum Rerolls", nil, 0, 5, "rbc", "rerollupgmax", { Left = true })
@@ -75875,6 +76550,7 @@ more accurate dodging]],
 					"Equalize",
 					"Expansion",
 					"GPU",
+					"Monetize",
 					"Multithread",
 					"Nullify",
 					"Outsource",
@@ -75887,10 +76563,12 @@ more accurate dodging]],
 					"Subscribe",
 					"Virus",
 					"VPN",
+					"Autocomplete",
 					"Bandwidth",
 					"Base-15",
 					"beeBay",
 					"Client-Side",
+					"DDoS",
 					"Demarcate",
 					"F5",
 					"Fission",
@@ -75920,6 +76598,7 @@ more accurate dodging]],
 					"Codec",
 					"Corrupt",
 					"Fluid Simulation",
+					"Multi-Core",
 					"Optimize",
 					"Overclock",
 					"Pseudo-RNG",
@@ -77515,7 +78194,7 @@ startAtlas = function()
 	-- year, month, day, number of the update that day. Raise it with every update: when several copies
 	-- are started, the one with the highest number stays
 	-- edition: main and Maximus count on their own, so between these two the one that was started last stays
-	local thisCopy = { build = 26122904, edition = "main" }
+	local thisCopy = { build = 26123001, edition = "main" }
 
 	thisCopy.tell = function(message)
 		warn("Atlas: " .. message)
