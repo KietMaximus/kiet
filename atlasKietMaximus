@@ -652,6 +652,7 @@ local cfg = {
 		rerollbees = false,
 		rerollbeesmax = 2,
 		combobees = true,
+		combolist = false,
 		questupgrades = true,
 		materialsenabled = false,
 		materials = false,
@@ -4054,6 +4055,29 @@ do
 							child:Destroy()
 							break
 						end
+					end
+				end
+
+				-- for lists with ticks: shows other items. What was ticked is kept, also of those not shown now
+				dropdownApi.SetItems = function(names)
+					if isOpen then
+						dropdownApi.Toggle(false)
+					end
+
+					for _, child in ipairs(objects:GetChildren()) do
+						if child.Name == "DropdownButton" then
+							child:Destroy()
+						end
+					end
+
+					selected = {}
+
+					for itemName, ticked in pairs(configTable and configTable[configKey] or {}) do
+						selected[itemName] = ticked
+					end
+
+					for _, itemName in ipairs(names) do
+						dropdownApi.Add(itemName, selected[itemName])
 					end
 				end
 
@@ -67420,6 +67444,34 @@ do
 			return names, count
 		end
 
+		-- the combos to go for: those ticked in the menu, or all of them. Returns also whether these are only some
+		local function goals()
+			local list = {}
+
+			for _, combo in ipairs(combos) do
+				if type(cfg.rbc.combolist) == "table" and cfg.rbc.combolist[combo.name] then
+					table.insert(list, combo)
+				end
+			end
+
+			if #list == 0 then
+				return combos, false
+			end
+
+			return list, true
+		end
+
+		-- whether this bee continues a combo, of all those in the hive
+		local function continues(key)
+			for _, combo in ipairs(combos) do
+				if table.find(combo.keys, key) and select(2, missing(combo)) > 0 then
+					return true
+				end
+			end
+
+			return false
+		end
+
 		-- what the window looks like, for "Copy RBC Info"
 		local function describe(cards)
 			local lines = { "Active text: " .. tostring(rbc.frame.MainFrame.ActiveBeesTxt.Text) }
@@ -67432,7 +67484,8 @@ do
 
 			for _, combo in ipairs(combos) do
 				local left, has = missing(combo)
-				add("Combo:", combo.name, "has", tostring(has), "misses", tostring(left), "at", table.concat(combo.keys, " "))
+				local ticked = type(cfg.rbc.combolist) == "table" and cfg.rbc.combolist[combo.name]
+				add("Combo:", combo.name .. (ticked and " (ticked)" or ""), "has", tostring(has), "misses", tostring(left), "at", table.concat(combo.keys, " "))
 			end
 
 			for _, icon in ipairs(rbc.frame.MainFrame.BeeLog:GetChildren()) do
@@ -67506,12 +67559,28 @@ do
 				end
 			end
 
+			local wanted, some = goals()
+
 			for _, card in ipairs(cards) do
 				local info = offered[card]
+
+				-- several bees look like this one, the picture tells which it can be
+				if marks and #info.places > 1 then
+					local fewer = {}
+
+					for _, key in ipairs(info.places) do
+						if continues(key) == (info.mark == true) then
+							table.insert(fewer, key)
+						end
+					end
+
+					info.places = #fewer > 0 and fewer or info.places
+				end
+
 				local usual = order[string.match(card.Text1.Text, "(%a+) Bee") or ""]
 				local best = nil
 
-				for _, combo in ipairs(combos) do
+				for _, combo in ipairs(wanted) do
 					local left, has = missing(combo)
 					local share, place = 0, nil
 
@@ -67520,11 +67589,6 @@ do
 							share += 1 / #info.places
 							place = key
 						end
-					end
-
-					if place and #info.places > 1 and has > 0 and marks then
-						-- several bees look like this one, the picture tells which it is
-						share = info.mark and 1 or 0
 					end
 
 					local rank = nil
@@ -67545,7 +67609,7 @@ do
 					end
 				end
 
-				if not best and info.mark then
+				if not best and info.mark and not some then
 					best = 1.7
 				end
 
@@ -67683,6 +67747,10 @@ do
 		rbc.BoughtForQuest = function(name)
 			bought[name] = os.clock()
 			questsAt = -math.huge
+		end
+
+		state.rbcInRun = function()
+			return rbc.InRun()
 		end
 
 		state.rbcInfo = function()
@@ -75829,6 +75897,53 @@ which bees and get all 3 targets if
 					Tooltip = "Takes bees that finish or continue a Hive Combo\nof your hive first, it works once all of them are\nin the run. Digital Bee and Round Bee Priority\nstill go before that",
 				})
 
+				do
+					local comboDropdown = rbcFolder.AddDropdown("Combos To Finish", {}, nil, function()
+						-- also called while this list is made
+						if state.showRbcCombos then
+							state.showRbcCombos()
+						end
+					end, "rbc", "combolist", { Multiple = true, Width = 250 })
+					local comboNames = nil
+
+					-- how many are ticked. With none ticked it goes for all of them
+					state.showRbcCombos = function()
+						local count = 0
+
+						for _, name in ipairs(comboNames or {}) do
+							count += type(cfg.rbc.combolist) == "table" and cfg.rbc.combolist[name] and 1 or 0
+						end
+
+						comboDropdown.SetTitle("Combos To Finish: " .. (not comboNames and "..." or #comboNames == 0 and "none in hive" or count == 0 and "All (" .. #comboNames .. ")" or count .. " of " .. #comboNames))
+					end
+
+					state.showRbcCombos()
+
+					threads:Add("rbccombos", function()
+						while task.wait(3) and cfg do
+							-- during a challenge most bees of the hive are off
+							if state.hive and not (state.rbcInRun and state.rbcInRun()) then
+								local ok, active = pcall(state.findCombos)
+								local names = {}
+
+								for _, item in ipairs(ok and active or {}) do
+									table.insert(names, item.combo.name)
+								end
+
+								table.sort(names)
+
+								if ok and cfg and (not comboNames or table.concat(names, "|") ~= table.concat(comboNames, "|")) then
+									comboNames = names
+									comboDropdown.SetItems(names)
+									state.showRbcCombos()
+								end
+
+								task.wait(20)
+							end
+						end
+					end)
+				end
+
 				rbcFolder.AddButton("Copy RBC Info", function()
 					local text = state.rbcInfo and state.rbcInfo()
 					local copy = setclipboard or toclipboard
@@ -78194,7 +78309,7 @@ startAtlas = function()
 	-- year, month, day, number of the update that day. Raise it with every update: when several copies
 	-- are started, the one with the highest number stays
 	-- edition: main and Maximus count on their own, so between these two the one that was started last stays
-	local thisCopy = { build = 26123001, edition = "main" }
+	local thisCopy = { build = 26123002, edition = "main" }
 
 	thisCopy.tell = function(message)
 		warn("Atlas: " .. message)
