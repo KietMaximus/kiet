@@ -7783,7 +7783,12 @@ do
 		elseif L == "Bubble" and (cfg.autofarm.farmbubbles or cfg.autofarm.autopopstar or cfg.face.bubbles or cfg.face.gbubbles) then
 			tracked.bubbles[n] = true
 		elseif L == "Crosshair" and not state.precise and (cfg.autofarm.farmprecise or cfg.autofarm.farmprecisemark or cfg.convert.standInPrecise) then
-			tracked.precise[n] = true
+			-- those of one bee come up together
+			tracked.precise[n] = os.clock()
+
+			if state.preciseTargets then
+				state.preciseTargets.watch(n)
+			end
 		elseif L == "DustBunnyInstance" and cfg.autofarm.farmfuzzbombs then
 			tracked.fuzzbombs[n] = true
 		elseif L == "Guiding Star" and cfg.autofarm.autoguidingstar then
@@ -7850,6 +7855,7 @@ do
 			tracked.bubbles[n] = nil
 		elseif H == "Crosshair" and not state.precise then
 			tracked.precise[n] = nil
+			tracked.avoid[n] = nil
 		elseif H == "DustBunnyInstance" then
 			tracked.fuzzbombs[n] = nil
 		elseif H == "Guiding Star" then
@@ -45940,6 +45946,12 @@ do
 
 				threads.list[threadCount] = task.delay(2.5, function()
 					if tracked then
+						local entry = tracked.precise2[effectData.ID]
+
+						if entry then
+							tracked.avoid[entry] = nil
+						end
+
 						tracked.precise2[effectData.ID] = nil
 						tracked.precisegroup[effectData.ID] = nil
 					end
@@ -50610,6 +50622,448 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		nextMoveTime = nil
 		local touchedMarks = {}
 
+		-- Target Practice of Precise Bee: three targets for a few seconds. All three give Precision. A Precise Mark comes out
+		-- when only the purple one, that of a gifted bee, was touched and none of the red ones.
+		-- They are parts, or tables when Track Precise is on
+		local precise = { steps = {}, tries = 0, marks = 0, good = 0, red = 0, late = 0, waiting = 0, last = 0, plain = 0 }
+
+		-- purple; spoiled: a red one was touched too early, this mark is lost, then rather all three; kept: the purple one was
+		-- touched, the others stay alone, whatever happens; mine: put into an avoid list here; ours: avoid lists made here;
+		-- fresh: when it last had the colour of one that nobody stepped on; when: it was stepped on;
+		-- foreign: marks of other players
+		for _, name in ipairs({ "purple", "spoiled", "kept", "mine", "ours", "since", "seen", "fresh", "when", "counted", "inside", "foreign" }) do
+			precise[name] = setmetatable({}, { __mode = "k" })
+		end
+
+		state.preciseTargets = precise
+
+		-- "red", "purple" or "touched". nil: not one of ours, those of other players are gray
+		precise.look = function(target)
+			local cached = target.Name == true
+			local name = not cached and target.BrickColor.Name
+
+			if cached and target.Mark or name == "Alder" then
+				precise.purple[target] = true
+				precise.gifted = true
+			end
+
+			if cached and not target.Touched or name == "Alder" or name == "Red flip/flop" then
+				precise.fresh[target] = os.clock()
+				return precise.purple[target] and "purple" or "red"
+			elseif cached then
+				return "touched"
+			end
+
+			local color = target.Color
+			local high = math.max(color.R, color.G, color.B)
+			local gray = high - math.min(color.R, color.G, color.B) < 0.1
+
+			-- green: somebody stepped on it. As long as no green one was seen, any other colour counts, too
+			if color.G == high and not gray then
+				precise.green = true
+				return "touched"
+			elseif precise.fresh[target] then
+				return precise.green and (precise.purple[target] and "purple" or "red") or "touched"
+			end
+
+			return not gray and "red" or nil
+		end
+
+		-- it was stepped on: remembers from how far away that counts
+		precise.stepped = function(target, exact)
+			if precise.when[target] then
+				return
+			end
+
+			precise.when[target] = os.clock()
+			precise.works = true
+			-- no character for a moment after it died
+			local ok, distance = pcall(distanceTo, target.Position, true)
+
+			if ok and distance <= 12 and (exact or os.clock() - (precise.fresh[target] or 0) < 0.1) then
+				table.insert(precise.steps, distance)
+
+				if #precise.steps > 9 then
+					table.remove(precise.steps, 1)
+				end
+
+				local sorted = table.clone(precise.steps)
+				table.sort(sorted)
+				precise.reach = #sorted >= 5 and sorted[math.ceil(#sorted / 2)] or nil
+			end
+		end
+
+		-- a new one came up
+		precise.watch = function(target)
+			precise.look(target)
+
+			local connection = target:GetPropertyChangedSignal("Color"):Connect(function()
+				if tracked and precise.look(target) == "touched" then
+					precise.stepped(target, true)
+				end
+			end)
+
+			-- they are gone after a few seconds
+			task.delay(10, function()
+				connection:Disconnect()
+			end)
+		end
+
+		precise.list = function()
+			local list = {}
+
+			for key, value in pairs(state.precise and tracked.precise2 or tracked.precise) do
+				local target = state.precise and value or key
+				local look = precise.look(target)
+
+				if look then
+					table.insert(list, target)
+					precise.seen[target] = precise.seen[target] or os.clock()
+
+					if look == "touched" then
+						precise.stepped(target)
+					end
+				end
+			end
+
+			return list
+		end
+
+		precise.touched = function(target)
+			return precise.look(target) == "touched"
+		end
+
+		precise.there = function(target)
+			if target.Name == true then
+				return tracked.precise2[target.ID] == target
+			end
+
+			return target.Parent ~= nil and tracked.precise[target] ~= nil
+		end
+
+		precise.together = function(one, other)
+			if one.Name == true then
+				return tracked.precisegroup[one.ID] == tracked.precisegroup[other.ID]
+			end
+
+			-- they may come up one after another
+			return math.abs((tonumber(tracked.precise[one]) or 0) - (tonumber(tracked.precise[other]) or 0)) < 1
+		end
+
+		-- where something to keep away from is. Some of them are models
+		precise.at = function(key)
+			if type(key) == "vector" then
+				return key
+			end
+
+			local plane = key.Name ~= true and key:FindFirstChild("Plane")
+			return plane and plane.Position or key.Position
+		end
+
+		-- how far away from a red one: it is as large as it looks, or what the last ones showed
+		precise.radius = function(target)
+			local size = target.Name ~= true and target.Size
+			local radius = size and math.clamp(math.max(size.X, size.Y, size.Z) / 2 + 1.5, 7, 10) or 8.5
+			return precise.reach and math.max(radius, math.min(precise.reach + 1.5, 12)) or radius
+		end
+
+		-- where the Precise Marks are, and how many. Those of other players look the same but give us nothing: the buff does
+		-- not show while we stand in one
+		precise.stations = function()
+			local buff = buffs.Graph and buffs.Graph.precisemark
+			local places, count = {}, 0
+			precise.tile = precise.tile or buff ~= nil
+
+			for key in pairs(tracked.precisemark) do
+				local mark = tracked.marks[key]
+				local base = typeof(key) == "Instance" and key.Parent and key:FindFirstChild("Base")
+				local point = base and base.Position or type(mark) == "table" and mark.Position or nil
+
+				if not precise.counted[key] then
+					precise.counted[key] = true
+
+					-- it comes a few seconds after the target
+					if precise.waiting > 0 and os.clock() - precise.last < 5 then
+						precise.waiting -= 1
+						precise.marks += 1
+					end
+				end
+
+				if buff or not point or distanceTo(point, true) > 12 then
+					precise.inside[key] = nil
+				else
+					precise.inside[key] = precise.inside[key] or os.clock()
+
+					if precise.tile and os.clock() - precise.inside[key] > 2 then
+						precise.foreign[key] = true
+					end
+				end
+
+				if not precise.foreign[key] then
+					count += 1
+
+					if point then
+						table.insert(places, point)
+					end
+				end
+			end
+
+			return places, count
+		end
+
+		-- whether a mark is what we want: Precision has to be at x10 for long enough
+		precise.marking = function()
+			local autofarm, precision = cfg.autofarm, buffs.Precision
+
+			if not autofarm.farmprecisemark or not precision or precision.Text.Text ~= "x10" or precision.Percent.Size.Y.Scale <= autofarm.precisemin / 60 then
+				return false
+			end
+
+			if autofarm.autoscorchingstar and buffs["Scorching Star Aura"] then
+				local _, count = precise.stations()
+				-- enough of them, now the star
+				return count < 3
+			end
+
+			return true
+		end
+
+		-- finds out which marks are lost
+		precise.check = function(list)
+			-- No purple one although no other came up for a moment: the bee is not gifted, no mark can come out of these.
+			-- Parts don't tell which bee they are from, so there must be no purple one at all
+			for _, target in ipairs(list) do
+				if not precise.spoiled[target] then
+					local count, newest, gifted = 0, 0, false
+
+					for _, other in ipairs(list) do
+						if target.Name ~= true or precise.together(target, other) then
+							count += 1
+							newest = math.max(newest, precise.seen[other])
+							gifted = gifted or precise.purple[other] == true
+						end
+					end
+
+					if count >= 3 and not gifted and os.clock() - newest > 0.6 then
+						precise.spoiled[target] = true
+						precise.plain += 1
+
+						if precise.plain == 9 and not precise.gifted and cfg.autofarm.farmprecisemark then
+							logger.log("Precise Mark: none of the targets is purple. Marks need a gifted Precise Bee")
+						end
+					end
+				end
+			end
+
+			for _, purple in ipairs(list) do
+				if precise.purple[purple] and not precise.touched(purple) and not precise.spoiled[purple] then
+					local group, red = {}, false
+
+					for _, other in ipairs(list) do
+						if precise.together(purple, other) then
+							table.insert(group, other)
+							red = red or not precise.purple[other] and precise.touched(other)
+						end
+					end
+
+					-- more than three: two bees at the same time, nobody knows whose it was
+					if red and #group <= 3 then
+						for _, other in ipairs(group) do
+							precise.spoiled[other] = true
+						end
+					end
+				end
+			end
+		end
+
+		-- the red ones that have to stay alone, into avoid
+		precise.guard = function(list, avoid, marking)
+			for key in pairs(avoid) do
+				if precise.mine[key] then
+					avoid[key] = nil
+				end
+			end
+
+			local count = 0
+
+			for _, target in ipairs(list) do
+				if not precise.purple[target] and not precise.touched(target) and (precise.kept[target] or marking and not precise.spoiled[target]) then
+					precise.mine[target] = true
+					avoid[target] = precise.radius(target)
+					count += 1
+				end
+			end
+
+			return count
+		end
+
+		-- before anything is chosen: puts the red ones that have to stay alone into opts.avoid, and takes those out that are
+		-- gone. Returns all targets
+		precise.protect = function(opts)
+			local list = precise.list()
+
+			if next(tracked.precisemark) == nil then
+				table.clear(precise.counted)
+				table.clear(precise.inside)
+				table.clear(precise.foreign)
+			elseif cfg.autofarm.farmprecisemark then
+				precise.stations()
+			end
+
+			if os.clock() - precise.last > 6 then
+				precise.waiting = 0
+
+				if precise.tries >= 10 then
+					logger.log(string.format("Precise Mark: %d marks came out of %d tries (only the purple target %d times, a red one too %d times, too late %d times)", precise.marks, precise.tries, precise.good, precise.red, precise.late))
+					precise.tries, precise.marks, precise.good, precise.red, precise.late = 0, 0, 0, 0, 0
+				end
+			end
+
+			if not list[1] and not opts.avoid then
+				return list
+			end
+
+			precise.check(list)
+			local avoid = opts.avoid or {}
+
+			if precise.guard(list, avoid, precise.marking()) > 0 then
+				if not opts.avoid then
+					opts.avoid = avoid
+					precise.ours[avoid] = true
+				end
+			elseif precise.ours[avoid] then
+				opts.avoid = nil
+			end
+
+			return list
+		end
+
+		-- the one to go to now as { name, d, v }, or nil. convert: the bag is full enough to stand in one of them
+		state.pickPrecise = function(opts, convert)
+			local list = precise.protect(opts)
+
+			if not list[1] then
+				return nil
+			end
+
+			local marking = precise.marking()
+			local dangers = {}
+
+			for key, radius in pairs(opts.avoid or {}) do
+				if not precise.mine[key] then
+					dangers[key] = radius
+				end
+			end
+
+			local best = nil
+
+			for _, target in ipairs(list) do
+				if not precise.touched(target) and not touchedMarks[target] and not precise.kept[target] then
+					local kind, blocked = nil, nil
+
+					if marking and not precise.spoiled[target] then
+						-- around the red ones, see goToPurple
+						kind = precise.purple[target] and "Purple"
+					else
+						kind = convert and "Convert" or "All"
+					end
+
+					local field = getFieldAt(target.Position)
+
+					if kind and (opts.ignorefield and not field or not opts.ignorefield and field == currentField) then
+						if kind == "Purple" then
+							for key, radius in pairs(dangers) do
+								blocked = blocked or (precise.at(key) - target.Position).Magnitude < (radius > 100 and 24 or radius)
+							end
+						else
+							blocked = opts.avoid and isPathClear(target.Position, opts.avoid)
+						end
+
+						local distance = distanceTo(target.Position, true)
+
+						if not blocked and (not best or distance < best.d) then
+							best = { name = (state.precise and "Precise2" or "Precise") .. (kind == "All" and "" or (state.precise and "" or " ") .. kind), d = distance, v = target }
+						end
+					end
+				end
+			end
+
+			-- all three have to be there, or it is not known which is which
+			if best and best.name ~= "Precise" and #list < 3 then
+				return nil
+			end
+
+			return best
+		end
+
+		-- new ones just came up: worth to leave what we do, they are gone after a few seconds
+		precise.now = function()
+			local kind, opts, convert = state.targetKind, state.markOptions, cfg.convert
+
+			if not opts or opts.loot or not kind or next(state.precise and tracked.precise2 or tracked.precise) == nil then
+				return false
+			end
+
+			for _, word in ipairs({ "Precise", "Coconut", "Shower", "Rare", "Lob" }) do
+				if string.find(kind, word, 1, true) then
+					return false
+				end
+			end
+
+			local stats = localPlayer.CoreStats
+			local standIn = convert.standInPrecise and stats.Pollen.Value / stats.Capacity.Value * 100 >= convert.standInPreciseAt
+
+			if not standIn and not cfg.autofarm.farmprecise and not cfg.autofarm.farmprecisemark then
+				return false
+			end
+
+			local best = state.pickPrecise(opts, standIn)
+
+			if not best then
+				return false
+			end
+
+			-- when something else is still more important, then not again and again
+			precise.since[best.v] = precise.since[best.v] or os.clock()
+			return os.clock() - precise.since[best.v] < 0.5
+		end
+
+		-- Where to walk around while there is nothing to collect: in the Precise Marks, the buff ends when we leave them
+		state.markHome = function(options)
+			if not cfg.autofarm.farmprecisemark or next(tracked.precisemark) == nil or options.range or options.origin or options.ignorefield or options.loot then
+				return nil
+			end
+
+			local spots = {}
+
+			for _, point in ipairs((precise.stations())) do
+				if getFieldAt(point) == currentField then
+					table.insert(spots, point)
+				end
+			end
+
+			local best = nil
+
+			for _, spot in ipairs(spots) do
+				local count = 0
+
+				-- they reach 18 studs. Those that overlap are linked: in one of them all of them count
+				for _, other in ipairs(spots) do
+					if (other - spot).Magnitude < 34 then
+						count += 1
+					end
+				end
+
+				local distance = distanceTo(spot, true)
+
+				if not best or count > best.count or count == best.count and distance < best.d then
+					best = { count = count, d = distance, spot = spot }
+				end
+			end
+
+			return best and { origin = best.spot, range = 14, avoid = options.avoid } or nil
+		end
+
 		tokenPriority = {
 			autofarm = {
 				["2319083910"] = true,
@@ -50701,6 +51155,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		-- set while fighting a boss that hurts on touch: true means drop the current target and step away
 		local function dodging()
 			return state.dodge ~= nil and state.dodge()
+				or state.markOptions ~= nil and state.preciseTargets.now()
 				or state.hasteOptions ~= nil and state.pickHaste(state.hasteOptions, state.targetKind, state.targetObject) ~= nil
 				or state.sproutOptions ~= nil and state.pickSproutItem(state.sproutOptions, state.targetObject) ~= nil
 				or state.questOptions ~= nil and state.pickQuestToken(state.questOptions, state.targetKind, state.targetObject) ~= nil
@@ -52022,109 +52477,13 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				return "Combo Coconut", comboCoconut
 			end
 
-			local preciseCount = 0
 			local bestPrecise = nil
-			local scorchingStarAura = autofarm.autoscorchingstar and buffs["Scorching Star Aura"]
 			local standInPrecise = cfg.convert.standInPrecise and localPlayer.CoreStats.Pollen.Value / localPlayer.CoreStats.Capacity.Value * 100 >= cfg.convert.standInPreciseAt
-			local precision, preciseMarkActive, preciseMarkCount, name, isPurpleMark, preciseKind, preciseDistance, precise2Kind, ownGroup, otherMark, sameGroupMark, precise2Distance, showerWalkTime, start, showerArrival, showerScore, start2, target3, now, start3, target2, now2, start4, petalDistance, target, now3, start5, duped, match, icon2, dupedDistance, coconutWalkTime, start6, coconutArrival, coconutScore, start7, bestBloom, Stem, bloomDistance
+			local showerWalkTime, start, showerArrival, showerScore, start2, target3, now, start3, target2, now2, start4, petalDistance, target, now3, start5, duped, match, icon2, dupedDistance, coconutWalkTime, start6, coconutArrival, coconutScore, start7, bestBloom, Stem, bloomDistance
 
 			if not autofarm.farmcombococonuts then
-				if not (not standInPrecise and not autofarm.farmprecise and not autofarm.farmprecisemark) then
-					precision = buffs.Precision
-					preciseMarkActive = autofarm.farmprecisemark and precision and precision.Text.Text == "x10" and precision.Percent.Size.Y.Scale > autofarm.precisemin / 60
-					preciseMarkCount = 0
-
-					if scorchingStarAura then
-						for k in pairs(tracked.precisemark) do
-							preciseMarkCount += 1
-						end
-
-						if preciseMarkCount < 3 then
-							scorchingStarAura = false
-						end
-					end
-
-					if not state.precise then
-						for k in pairs(tracked.precise) do
-							preciseCount += 1
-							name = k.BrickColor.Name
-
-							if not (name == "Flint" or touchedMarks[k]) then
-								isPurpleMark = name == "Alder"
-								preciseKind = standInPrecise and "Precise Convert" or isPurpleMark and preciseMarkActive and not scorchingStarAura and "Precise Purple" or (not preciseMarkActive or scorchingStarAura) and "Precise"
-
-								if (not preciseKind or preciseKind == "Precise") and not isPurpleMark and not (not preciseMarkActive or scorchingStarAura) then
-									if not opts.avoid then
-										opts.avoid = {}
-									end
-
-									opts.avoid[k] = 7
-								end
-
-								if preciseKind then
-									if not ((not opts.ignorefield or getFieldAt(k.Position)) and not (not opts.ignorefield and getFieldAt(k.Position) == currentField) or not (not opts.avoid or not isPathClear(k.Position, opts.avoid))) then
-										preciseDistance = distanceTo(k.Position, true)
-
-										if not bestPrecise or preciseDistance < bestPrecise.d then
-											bestPrecise = { name = preciseKind, d = preciseDistance, v = k }
-										end
-									end
-								end
-							end
-						end
-					else
-						for k, preciseMark in pairs(tracked.precise2) do
-							preciseCount += 1
-
-							if not preciseMark.Touched and not touchedMarks[preciseMark] then
-								precise2Kind = standInPrecise and "Precise2Convert" or preciseMark.Mark and preciseMarkActive and not scorchingStarAura and "Precise2Purple" or (not preciseMarkActive or scorchingStarAura) and "Precise2"
-
-								if precise2Kind ~= "Precise2Convert" then
-									ownGroup = tracked.precisegroup[k]
-
-									for k2, groupValue in pairs(tracked.precisegroup) do
-										if ownGroup ~= groupValue then
-											if not (not preciseMarkActive or scorchingStarAura) then
-												otherMark = tracked.precise2[k2]
-
-												if not (not otherMark or not (not otherMark.Mark and not otherMark.Touched and not touchedMarks[otherMark])) then
-													if not opts.avoid then
-														opts.avoid = {}
-													end
-
-													opts.avoid[otherMark] = 7
-												end
-											end
-										else
-											sameGroupMark = tracked.precise2[k2]
-
-											if not (not sameGroupMark or not (not sameGroupMark.Mark and sameGroupMark.Touched)) then
-												precise2Kind = "Precise2All"
-											end
-										end
-									end
-								end
-
-								if (not precise2Kind or precise2Kind == "Precise2") and not preciseMark.Mark and not (not preciseMarkActive or scorchingStarAura) then
-									if not opts.avoid then
-										opts.avoid = {}
-									end
-
-									opts.avoid[preciseMark] = 7
-								end
-
-								if precise2Kind then
-									if not ((not opts.ignorefield or getFieldAt(preciseMark.Position)) and not (not opts.ignorefield and getFieldAt(preciseMark.Position) == currentField) or not (not opts.avoid or not isPathClear(preciseMark.Position, opts.avoid))) then
-										precise2Distance = distanceTo(preciseMark.Position, true)
-
-										if not bestPrecise or precise2Distance < bestPrecise.d then
-											bestPrecise = { name = precise2Kind, d = precise2Distance, v = preciseMark }
-										end
-									end
-								end
-							end
-						end
-					end
+				if standInPrecise or autofarm.farmprecise or autofarm.farmprecisemark then
+					bestPrecise = state.pickPrecise(opts, standInPrecise)
 				end
 
 				if not opts.nowait and autofarm.farmshowers then
@@ -52147,7 +52506,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 				end
 
-				if not (not bestPrecise or not (bestPrecise.name == "Precise" or not not (preciseCount > 2))) then
+				if bestPrecise then
 					return bestPrecise.name, bestPrecise.v
 				end
 
@@ -53407,102 +53766,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					local time = comboamount2.time
 
 					if not (os.clock() - time > 30 or comboamount2.amount < comboamount) then
-						if not (not standInPrecise and not autofarm.farmprecise and not autofarm.farmprecisemark) then
-							precision = buffs.Precision
-							preciseMarkActive = autofarm.farmprecisemark and precision and precision.Text.Text == "x10" and precision.Percent.Size.Y.Scale > autofarm.precisemin / 60
-							preciseMarkCount = 0
-
-							if scorchingStarAura then
-								for k in pairs(tracked.precisemark) do
-									preciseMarkCount += 1
-								end
-
-								if preciseMarkCount < 3 then
-									scorchingStarAura = false
-								end
-							end
-
-							if not state.precise then
-								for k in pairs(tracked.precise) do
-									preciseCount += 1
-									name = k.BrickColor.Name
-
-									if not (name == "Flint" or touchedMarks[k]) then
-										isPurpleMark = name == "Alder"
-										preciseKind = standInPrecise and "Precise Convert" or isPurpleMark and preciseMarkActive and not scorchingStarAura and "Precise Purple" or (not preciseMarkActive or scorchingStarAura) and "Precise"
-
-										if (not preciseKind or preciseKind == "Precise") and not isPurpleMark and not (not preciseMarkActive or scorchingStarAura) then
-											if not opts.avoid then
-												opts.avoid = {}
-											end
-
-											opts.avoid[k] = 7
-										end
-
-										if preciseKind then
-											if not ((not opts.ignorefield or getFieldAt(k.Position)) and not (not opts.ignorefield and getFieldAt(k.Position) == currentField) or not (not opts.avoid or not isPathClear(k.Position, opts.avoid))) then
-												preciseDistance = distanceTo(k.Position, true)
-
-												if not bestPrecise or preciseDistance < bestPrecise.d then
-													bestPrecise = { name = preciseKind, d = preciseDistance, v = k }
-												end
-											end
-										end
-									end
-								end
-							else
-								for k, preciseMark in pairs(tracked.precise2) do
-									preciseCount += 1
-
-									if not preciseMark.Touched and not touchedMarks[preciseMark] then
-										precise2Kind = standInPrecise and "Precise2Convert" or preciseMark.Mark and preciseMarkActive and not scorchingStarAura and "Precise2Purple" or (not preciseMarkActive or scorchingStarAura) and "Precise2"
-
-										if precise2Kind ~= "Precise2Convert" then
-											ownGroup = tracked.precisegroup[k]
-
-											for k2, groupValue in pairs(tracked.precisegroup) do
-												if ownGroup ~= groupValue then
-													if not (not preciseMarkActive or scorchingStarAura) then
-														otherMark = tracked.precise2[k2]
-
-														if not (not otherMark or not (not otherMark.Mark and not otherMark.Touched and not touchedMarks[otherMark])) then
-															if not opts.avoid then
-																opts.avoid = {}
-															end
-
-															opts.avoid[otherMark] = 7
-														end
-													end
-												else
-													sameGroupMark = tracked.precise2[k2]
-
-													if not (not sameGroupMark or not (not sameGroupMark.Mark and sameGroupMark.Touched)) then
-														precise2Kind = "Precise2All"
-													end
-												end
-											end
-										end
-
-										if (not precise2Kind or precise2Kind == "Precise2") and not preciseMark.Mark and not (not preciseMarkActive or scorchingStarAura) then
-											if not opts.avoid then
-												opts.avoid = {}
-											end
-
-											opts.avoid[preciseMark] = 7
-										end
-
-										if precise2Kind then
-											if not ((not opts.ignorefield or getFieldAt(preciseMark.Position)) and not (not opts.ignorefield and getFieldAt(preciseMark.Position) == currentField) or not (not opts.avoid or not isPathClear(preciseMark.Position, opts.avoid))) then
-												precise2Distance = distanceTo(preciseMark.Position, true)
-
-												if not bestPrecise or precise2Distance < bestPrecise.d then
-													bestPrecise = { name = precise2Kind, d = precise2Distance, v = preciseMark }
-												end
-											end
-										end
-									end
-								end
-							end
+						if standInPrecise or autofarm.farmprecise or autofarm.farmprecisemark then
+							bestPrecise = state.pickPrecise(opts, standInPrecise)
 						end
 
 						if not opts.nowait and autofarm.farmshowers then
@@ -53525,7 +53790,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 							end
 						end
 
-						if not (not bestPrecise or not (bestPrecise.name == "Precise" or not not (preciseCount > 2))) then
+						if bestPrecise then
 							return bestPrecise.name, bestPrecise.v
 						end
 
@@ -54802,102 +55067,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				return "Combo Coconut", comboCoconut
 			end
 
-			if not (not standInPrecise and not autofarm.farmprecise and not autofarm.farmprecisemark) then
-				precision = buffs.Precision
-				preciseMarkActive = autofarm.farmprecisemark and precision and precision.Text.Text == "x10" and precision.Percent.Size.Y.Scale > autofarm.precisemin / 60
-				preciseMarkCount = 0
-
-				if scorchingStarAura then
-					for k in pairs(tracked.precisemark) do
-						preciseMarkCount += 1
-					end
-
-					if preciseMarkCount < 3 then
-						scorchingStarAura = false
-					end
-				end
-
-				if not state.precise then
-					for k in pairs(tracked.precise) do
-						preciseCount += 1
-						name = k.BrickColor.Name
-
-						if not (name == "Flint" or touchedMarks[k]) then
-							isPurpleMark = name == "Alder"
-							preciseKind = standInPrecise and "Precise Convert" or isPurpleMark and preciseMarkActive and not scorchingStarAura and "Precise Purple" or (not preciseMarkActive or scorchingStarAura) and "Precise"
-
-							if (not preciseKind or preciseKind == "Precise") and not isPurpleMark and not (not preciseMarkActive or scorchingStarAura) then
-								if not opts.avoid then
-									opts.avoid = {}
-								end
-
-								opts.avoid[k] = 7
-							end
-
-							if preciseKind then
-								if not ((not opts.ignorefield or getFieldAt(k.Position)) and not (not opts.ignorefield and getFieldAt(k.Position) == currentField) or not (not opts.avoid or not isPathClear(k.Position, opts.avoid))) then
-									preciseDistance = distanceTo(k.Position, true)
-
-									if not bestPrecise or preciseDistance < bestPrecise.d then
-										bestPrecise = { name = preciseKind, d = preciseDistance, v = k }
-									end
-								end
-							end
-						end
-					end
-				else
-					for k, preciseMark in pairs(tracked.precise2) do
-						preciseCount += 1
-
-						if not preciseMark.Touched and not touchedMarks[preciseMark] then
-							precise2Kind = standInPrecise and "Precise2Convert" or preciseMark.Mark and preciseMarkActive and not scorchingStarAura and "Precise2Purple" or (not preciseMarkActive or scorchingStarAura) and "Precise2"
-
-							if precise2Kind ~= "Precise2Convert" then
-								ownGroup = tracked.precisegroup[k]
-
-								for k2, groupValue in pairs(tracked.precisegroup) do
-									if ownGroup ~= groupValue then
-										if not (not preciseMarkActive or scorchingStarAura) then
-											otherMark = tracked.precise2[k2]
-
-											if not (not otherMark or not (not otherMark.Mark and not otherMark.Touched and not touchedMarks[otherMark])) then
-												if not opts.avoid then
-													opts.avoid = {}
-												end
-
-												opts.avoid[otherMark] = 7
-											end
-										end
-									else
-										sameGroupMark = tracked.precise2[k2]
-
-										if not (not sameGroupMark or not (not sameGroupMark.Mark and sameGroupMark.Touched)) then
-											precise2Kind = "Precise2All"
-										end
-									end
-								end
-							end
-
-							if (not precise2Kind or precise2Kind == "Precise2") and not preciseMark.Mark and not (not preciseMarkActive or scorchingStarAura) then
-								if not opts.avoid then
-									opts.avoid = {}
-								end
-
-								opts.avoid[preciseMark] = 7
-							end
-
-							if precise2Kind then
-								if not ((not opts.ignorefield or getFieldAt(preciseMark.Position)) and not (not opts.ignorefield and getFieldAt(preciseMark.Position) == currentField) or not (not opts.avoid or not isPathClear(preciseMark.Position, opts.avoid))) then
-									precise2Distance = distanceTo(preciseMark.Position, true)
-
-									if not bestPrecise or precise2Distance < bestPrecise.d then
-										bestPrecise = { name = precise2Kind, d = precise2Distance, v = preciseMark }
-									end
-								end
-							end
-						end
-					end
-				end
+			if standInPrecise or autofarm.farmprecise or autofarm.farmprecisemark then
+				bestPrecise = state.pickPrecise(opts, standInPrecise)
 			end
 
 			if not opts.nowait and autofarm.farmshowers then
@@ -54920,7 +55091,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end
 			end
 
-			if not (not bestPrecise or not (bestPrecise.name == "Precise" or not not (preciseCount > 2))) then
+			if bestPrecise then
 				return bestPrecise.name, bestPrecise.v
 			end
 
@@ -56401,63 +56572,154 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			return nodePositions, nodeEdges
 		end
 
-		local function dodgePrecise(preciseMark, options)
-			if not options.avoid then
-				options.avoid = {}
-			end
+		-- Onto the purple target without touching a red one. stay: stands on it until it is shot, that converts
+		-- close enough to go on: when the game counts it, or 6 studs away as long as we never saw that
+		precise.far = function(target)
+			return not precise.touched(target) and distanceTo(target.Position, true) > (precise.works and 1.5 or 6)
+		end
 
-			local avoid = options.avoid
+		-- for Precision: one of all three
+		precise.step = function(target)
+			local humanoid, started = getHumanoid(), os.clock()
 
-			for k in pairs(tracked.precise) do
-				if k.BrickColor.Name == "Red flip/flop" then
-					avoid[k] = 10
+			while precise.there(target) and precise.far(target) and humanoid.Health > 0 and os.clock() - started < 4 do
+				humanoid:MoveTo(target.Position)
+
+				if not RunService.Heartbeat:Wait() or dodging() then
+					return
 				end
 			end
 
-			state.break1 = nil
-			local nodes, links = buildAvoidGrid(avoid)
-			local position2 = preciseMark.Position
-			local path = findPath(getRootPart().Position, position2, false, nodes, links)
-			local now = os.clock()
-
-			if not path then
-				logger.warn("No path to precise found")
-				touchedMarks[preciseMark] = true
-
-				task.delay(3, function()
-					touchedMarks[preciseMark] = nil
-				end)
-
-				return true
-			end
-
-			for _, waypoint in ipairs(path) do
-				if not (not state.break1 and getHumanoid().Health ~= 0) then
-					break
-				end
-				getHumanoid():MoveTo(waypoint.Position)
-
-				while distanceTo(waypoint.Position, true) > 6 do
-					if not RunService.Heartbeat:Wait() then
-						break
-					end
-
-					if not preciseMark.Parent or os.clock() - now > 4 or dodging() then
-						touchedMarks[preciseMark] = true
-
-						task.delay(3, function()
-							touchedMarks[preciseMark] = nil
-						end)
-
-						return true
-					end
-				end
-			end
-
-			touchedMarks[preciseMark] = true
+			touchedMarks[target] = true
 
 			task.delay(3, function()
-				touchedMarks[preciseMark] = nil
+				touchedMarks[target] = nil
+			end)
+
+			return true
+		end
+
+		local function goToPurple(target, options, stay)
+			local humanoid = getHumanoid()
+			local dangers = options.avoid or {}
+			local started, planned, reds = os.clock(), -math.huge, -1
+			local goal, path, arrived, lost = nil, nil, nil, false
+			state.break1 = nil
+
+			local function plan(wider)
+				local avoid = {}
+
+				for key, radius in pairs(dangers) do
+					avoid[key] = precise.mine[key] and radius + wider or radius > 100 and 24 or radius
+				end
+
+				local nodes, links = buildAvoidGrid(avoid)
+				local found = findPath(getRootPart().Position, goal, false, nodes, links)
+				local points = {}
+
+				for _, waypoint in ipairs(found or {}) do
+					table.insert(points, waypoint.Position)
+				end
+
+				return points[1] and points or nil
+			end
+
+			while not state.break1 and humanoid.Health > 0 and precise.there(target) and os.clock() - started < 4 do
+				local clock = os.clock()
+
+				if precise.touched(target) then
+					-- also while it stands on it: the Stump Snail may come
+					if not stay or dodging() then
+						break
+					elseif distanceTo(target.Position, true) > 3 then
+						humanoid:MoveTo(target.Position)
+					end
+				elseif dodging() then
+					return true
+				else
+					local list = precise.list()
+					local count = precise.guard(list, dangers, true)
+
+					-- also when another bee puts down new ones, or when nothing of the way can be reached any more
+					if count ~= reds or lost and clock - planned > 0.5 then
+						reds, planned = count, clock
+						goal = target.Position
+
+						-- a red one next to it: comes from the other side
+						for red in pairs(dangers) do
+							if precise.mine[red] then
+								local offset = Vector3.new(goal.X - red.Position.X, 0, goal.Z - red.Position.Z)
+
+								if offset.Magnitude > 1 and offset.Magnitude < precise.radius(red) then
+									goal += offset.Unit * math.min(precise.radius(red) - offset.Magnitude, 4)
+								end
+							end
+						end
+
+						path = isPathClear(goal, dangers) and (plan(2.5) or plan(0)) or { goal }
+
+						if path[1] ~= goal and not isPathClear(goal, dangers, true) then
+							table.insert(path, goal)
+						end
+					end
+
+					local spot = nil
+
+					-- as far as nothing is in the way
+					for i = #path, 1, -1 do
+						if not isPathClear(path[i], dangers) then
+							spot = path[i]
+
+							for _ = 1, i - 1 do
+								table.remove(path, 1)
+							end
+
+							break
+						end
+					end
+
+					-- too close to a red one already: away from it first
+					if not spot and path[2] and distanceTo(path[1], true) < 2 then
+						table.remove(path, 1)
+					end
+
+					lost = spot == nil
+					humanoid:MoveTo(spot or path[1])
+					arrived = distanceTo(target.Position, true) < 1.5 and (arrived or clock) or nil
+
+					-- nothing tells us that it was touched
+					if arrived and clock - arrived > 0.5 then
+						break
+					end
+				end
+
+				if not RunService.Heartbeat:Wait() then
+					break
+				end
+			end
+
+			local list = precise.list()
+			precise.check(list)
+			local good = precise.touched(target) or arrived ~= nil
+
+			if good and not precise.spoiled[target] then
+				for _, other in ipairs(list) do
+					if not precise.purple[other] and precise.together(target, other) then
+						precise.kept[other] = true
+					end
+				end
+			end
+
+			local result = precise.spoiled[target] and "red" or good and "good" or "late"
+			precise[result] += 1
+			precise.tries += 1
+			precise.last = os.clock()
+			precise.waiting += result == "good" and 1 or 0
+
+			touchedMarks[target] = true
+
+			task.delay(3, function()
+				touchedMarks[target] = nil
 			end)
 
 			return true
@@ -56477,11 +56739,11 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 					now2 = os.clock()
 
-					if distanceTo(v132.v.Position, true) > 6 then
+					if precise.far(v132.v) then
 						getHumanoid():MoveTo(v132.v.Position)
 					end
 
-					while not (not v132.v.Parent or not (not not (distanceTo(v132.v.Position, true) > 6) and os.clock() - now2 < 4)) do
+					while not (not v132.v.Parent or not (precise.far(v132.v) and os.clock() - now2 < 4)) do
 						if dodging() then
 							return
 						end
@@ -56499,10 +56761,10 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						touchedMarks[mark] = nil
 					end)
 
-					for k in pairs(tracked.precise) do
+					for _, k in ipairs(precise.list()) do
 						totalCount += 1
 
-						if not (k.BrickColor.Name == "Flint" or not (not touchedMarks[k] and not ((not options.ignorefield or getFieldAt(k.Position)) and not (not options.ignorefield and getFieldAt(k.Position) == currentField) or not (not options.avoid or not isPathClear(k.Position, options.avoid))))) then
+						if not (precise.touched(k) or not (not touchedMarks[k] and not ((not options.ignorefield or getFieldAt(k.Position)) and not (not options.ignorefield and getFieldAt(k.Position) == currentField) or not (not options.avoid or not isPathClear(k.Position, options.avoid))))) then
 							matchCount += 1
 							local distance = distanceTo(k.Position, true)
 
@@ -56528,68 +56790,6 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 		end
 
-		local function dodgeMarks(mark, options)
-			if not options.avoid then
-				options.avoid = {}
-			end
-
-			local avoid = options.avoid
-
-			for _, preciseMark in pairs(tracked.precise2) do
-				if not preciseMark.Mark and not preciseMark.Touched and not touchedMarks[preciseMark] then
-					avoid[preciseMark.Position] = 10
-				end
-			end
-
-			state.break1 = nil
-			local nodes, links = buildAvoidGrid(avoid)
-			local position2 = mark.Position
-			local path = findPath(getRootPart().Position, position2, false, nodes, links)
-			local now = os.clock()
-
-			if not path then
-				logger.warn("No path to precise found")
-				touchedMarks[mark] = true
-
-				task.delay(3, function()
-					touchedMarks[mark] = nil
-				end)
-
-				return true
-			end
-
-			for _, waypoint in ipairs(path) do
-				if not (not state.break1 and getHumanoid().Health ~= 0) then
-					break
-				end
-				getHumanoid():MoveTo(waypoint.Position)
-
-				while distanceTo(waypoint.Position, true) > 6 do
-					if not RunService.Heartbeat:Wait() then
-						break
-					end
-
-					if not tracked.precise2[mark.ID] or os.clock() - now > 4 or dodging() then
-						touchedMarks[mark] = true
-
-						task.delay(3, function()
-							touchedMarks[mark] = nil
-						end)
-
-						return true
-					end
-				end
-			end
-
-			touchedMarks[mark] = true
-
-			task.delay(3, function()
-				touchedMarks[mark] = nil
-			end)
-
-			return true
-		end
-
 		local function followMarks(startMark, options)
 			local now = os.clock()
 			local v134 = { v = startMark }
@@ -56604,11 +56804,11 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 					now2 = os.clock()
 
-					if distanceTo(v134.v.Position, true) > 6 then
+					if precise.far(v134.v) then
 						getHumanoid():MoveTo(v134.v.Position)
 					end
 
-					while not (not tracked.precise2[v134.v.ID] or not (not not (distanceTo(v134.v.Position, true) > 6) and os.clock() - now2 < 4)) do
+					while not (not tracked.precise2[v134.v.ID] or not (precise.far(v134.v) and os.clock() - now2 < 4)) do
 						if dodging() then
 							return
 						end
@@ -58071,24 +58271,20 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				return followPrecise(targetObject, options)
 			end
 
-			if targetKind == "Precise Purple" then
-				return dodgePrecise(targetObject, options)
+			if targetKind == "Precise Purple" or targetKind == "Precise2Purple" then
+				return goToPurple(targetObject, options, cfg.convert.standInPrecise and localPlayer.CoreStats.Pollen.Value / localPlayer.CoreStats.Capacity.Value * 100 >= cfg.convert.standInPreciseAt)
 			end
 
 			if targetKind == "Precise" then
-				return collectObject(targetObject, "precise", 6)
+				return precise.step(targetObject)
 			end
 
 			if targetKind == "Precise2Convert" then
 				return followMarks(targetObject, options)
 			end
 
-			if targetKind == "Precise2Purple" then
-				return dodgeMarks(targetObject, options)
-			end
-
-			if targetKind == "Precise2" or targetKind == "Precise2All" then
-				return collectObject(targetObject, nil, 6, nil, nil, nil, true)
+			if targetKind == "Precise2" then
+				return precise.step(targetObject)
 			end
 
 			if targetKind == "Puppy Ball" then
@@ -58143,6 +58339,13 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			state.hasteOptions = cfg.autofarm.keephaste and not options.loot and options or nil
 			state.questOptions = state.questTokensOn() and options or nil
 			state.sproutOptions = options.sprout and options or nil
+			state.markOptions = options
+
+			-- a token must not lead over the red targets either
+			if cfg.autofarm.farmprecisemark then
+				state.preciseTargets.protect(options)
+			end
+
 			local result = collectPicked(options)
 			state.hasteOptions = nil
 			state.questOptions = nil
@@ -58153,7 +58356,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		farmStep = function(options)
 			if not collectTarget(options) and not options.ignoreflower and (not nextMoveTime or nextMoveTime < os.clock()) then
 				-- options.home: where to walk around while there is nothing to collect
-				local target = randomFieldPosition(options.home or options)
+				local target = randomFieldPosition(options.home or state.markHome(options) or options)
 
 				if not target or not options.loot and not options.skipoverlap and not (not cfg.autofarm.farmballoons2 and not cfg.autofarm.farmmarks or questTasks:check(target)) then
 					nextMoveTime = os.clock() + 0.2
@@ -64300,6 +64503,16 @@ do
 			end
 
 			local danger = Vector3.new(pos.X, rootPos.Y, pos.Z)
+			-- one list for both: the red Precise targets are put into it
+			local avoid = { [danger] = radius }
+			local range = 18
+			-- in a Precise Mark, as long as the snail is not there and the bees reach it
+			local mark = cfg.combat.snailmark ~= false and state.markHome({ avoid = avoid })
+			local apart = mark and flatDistance(mark.origin, pos)
+
+			if apart and apart > radius and apart < 50 then
+				home, range = mark.origin, mark.range
+			end
 
 			-- the snail keeps moving while we walk to a token: drop the token when it gets too close
 			state.dodge = function()
@@ -64307,9 +64520,9 @@ do
 			end
 
 			farmStep({
-				avoid = { [danger] = radius },
+				avoid = avoid,
 				skipoverlap = true,
-				home = { avoid = { [danger] = radius }, origin = home, range = 18 },
+				home = { avoid = avoid, origin = home, range = range },
 			})
 
 			state.dodge = nil
@@ -75234,7 +75447,11 @@ do
 
 				farmFolder.AddSwitch("Farm Precise Mark", function(n)
 					watchStations(n)
-				end, "autofarm", "farmprecisemark")
+				end, "autofarm", "farmprecisemark", {
+					Tooltip = [[At Precision x10 only the purple target
+is touched, that gives a Precise Mark.
+Needs a gifted Precise Bee]],
+				})
 
 				-- turned off once for everyone, after that the switch stays the way it was set
 				if not cfg.vars.preciseintro then
@@ -80452,7 +80669,7 @@ startAtlas = function()
 	-- year, month, day, number of the update that day. Raise it with every update: when several copies
 	-- are started, the one with the highest number stays
 	-- edition: main and Maximus count on their own, so between these two the one that was started last stays
-	local thisCopy = { build = 26123111, edition = "main" }
+	local thisCopy = { build = 26123116, edition = "main" }
 
 	thisCopy.tell = function(message)
 		warn("Atlas: " .. message)
