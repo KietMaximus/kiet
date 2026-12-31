@@ -782,6 +782,8 @@ local cfg = {
 		dashboard = false,
 		key = "",
 		key2 = "",
+		dataminutes = 4,
+		graphminutes = 60,
 	},
 }
 
@@ -1216,7 +1218,8 @@ discord.DashboardOn = function()
 	return cfg.webhook.dashboard and #discord.Keys() > 0
 end
 
--- one request. Returns the number of the answer (nil: there was none) and the words of the site
+-- one request. Returns the number of the answer (nil: there was none), the words of the site, whether it worked and the
+-- list of the parts that the site did not like
 discord.AskDashboard = function(key, method, path, body)
 	local info = discord.KeyState(key)
 	local headers = info.bearer and { Authorization = "Bearer " .. key } or { ["X-API-Key"] = key }
@@ -1226,7 +1229,7 @@ discord.AskDashboard = function(key, method, path, body)
 	end
 
 	local ok, result = pcall(http_request, { Method = method, Url = "https://api.gumtune.net/" .. path, Headers = headers, Body = body })
-	local code, words = nil, nil
+	local code, words, details = nil, nil, nil
 
 	if not http_request then
 		words = "the executor can't send requests"
@@ -1236,6 +1239,26 @@ discord.AskDashboard = function(key, method, path, body)
 		code = tonumber(result.StatusCode) or 0
 		words = tostring(result.Body or result.StatusMessage or "")
 		words = string.find(words, "<html", 1, true) and "a web page instead of an answer" or string.match(words, '"detail"%s*:%s*"([^"]*)"') or words
+
+		if code == 422 then
+			local read, answer = pcall(HttpService.JSONDecode, HttpService, result.Body)
+			details = read and type(answer) == "table" and type(answer.detail) == "table" and answer.detail or nil
+			local parts = {}
+
+			for _, item in ipairs(details or {}) do
+				if #parts < 3 and type(item) == "table" and type(item.loc) == "table" then
+					local place = {}
+
+					for i = 2, #item.loc do
+						table.insert(place, tostring(item.loc[i]))
+					end
+
+					table.insert(parts, table.concat(place, ".") .. ": " .. tostring(item.msg))
+				end
+			end
+
+			words = #parts > 0 and table.concat(parts, "; ") or words
+		end
 	end
 
 	-- neither the key nor the account belongs into the console
@@ -1256,18 +1279,134 @@ discord.AskDashboard = function(key, method, path, body)
 		info.fine, info.text, info.more, info.wrong = false, "wrong or old key (401)", nil, true
 	end
 
-	return code, words, fine
+	return code, words, fine, details
 end
 
--- keys: only to those
-discord.ToDashboard = function(path, body, failed, keys)
-	local text = HttpService:JSONEncode(body)
+-- an empty table is always sent as a list. This is sent as an empty table with names
+discord.EMPTY = "--empty--"
+
+discord.Encode = function(body)
+	return (string.gsub(HttpService:JSONEncode(body), '"' .. string.gsub(discord.EMPTY, "%-", "%%-") .. '"', "{}"))
+end
+
+-- the site said which parts it wants in another way: puts them right. Returns their names, or nil when nothing was changed
+discord.Repair = function(body, details)
+	local names = {}
+
+	for _, item in ipairs(details or {}) do
+		local path = type(item) == "table" and type(item.loc) == "table" and item.loc or {}
+		local place, name = body, nil
+
+		-- the first word is only "body"
+		for i = 2, #path do
+			-- lists of the site start at 0
+			local part = type(path[i]) == "number" and path[i] + 1 or path[i]
+
+			if name ~= nil then
+				if place[name] == discord.EMPTY then
+					place[name] = {}
+				end
+
+				if type(place[name]) ~= "table" then
+					break
+				end
+
+				place = place[name]
+			end
+
+			name = part
+		end
+
+		if name ~= nil then
+			local wish = string.lower(tostring(item.type) .. " " .. tostring(item.msg))
+			local value = place[name]
+			local new = value
+
+			local function wants(word)
+				return string.find(wish, word, 1, true) ~= nil
+			end
+
+			if wants("missing") or wants("required") then
+				-- what kind of thing it has to be is in the next answer
+				new = 0
+			elseif wants("extra") then
+				new = nil
+			elseif wants("dict") or wants("object") then
+				new = discord.EMPTY
+			elseif wants("list") or wants("array") then
+				new = type(value) == "table" and #value > 0 and value or {}
+			elseif wants("integer") or wants("int_") then
+				new = math.floor(tonumber(value) or 0)
+			elseif wants("float") or wants("number") then
+				new = tonumber(value) or 0
+			elseif wants("string") then
+				new = value == 0 and "" or tostring(value)
+			elseif wants("bool") then
+				new = value ~= nil and value ~= 0 and value ~= false
+			end
+
+			-- not a number
+			if new ~= new then
+				new = 0
+			end
+
+			if new ~= value then
+				place[name] = new
+
+				if not table.find(names, tostring(path[2])) then
+					table.insert(names, tostring(path[2]))
+				end
+			end
+		end
+	end
+
+	return #names > 0 and names or nil
+end
+
+-- keys: only to those. repair: when the site wants it in another way, it is changed and sent again. Returns the keys that
+-- did not get it although it is worth trying again, and what the last problem was
+discord.ToDashboard = function(path, body, failed, keys, repair)
+	local text = discord.Encode(body)
+	local again, last = {}, nil
 
 	for _, item in ipairs(keys or discord.Keys()) do
 		local info = discord.KeyState(item.key)
 
-		if not info.wrong then
-			local code, words, fine = discord.AskDashboard(item.key, "POST", path, text)
+		if info.wrong then
+			-- the key is tested every few minutes, it may work then
+			table.insert(again, item)
+			last = info.text
+		else
+			local code, words, fine, details = discord.AskDashboard(item.key, "POST", path, text)
+
+			for _ = 1, repair and 8 or 0 do
+				local names = code == 422 and discord.Repair(body, details)
+
+				if not names then
+					break
+				end
+
+				discord.repaired = discord.repaired or {}
+
+				for _, name in ipairs(names) do
+					if not table.find(discord.repaired, name) then
+						table.insert(discord.repaired, name)
+					end
+				end
+
+				task.wait(0.5)
+				text = discord.Encode(body)
+				code, words, fine, details = discord.AskDashboard(item.key, "POST", path, text)
+			end
+
+			if not fine then
+				last = (code or "no answer") .. " " .. words
+
+				if not code or code == 401 or code == 408 or code == 429 or code >= 500 then
+					table.insert(again, item)
+				end
+			end
+
 			local problem = not fine and (code or "no answer") .. " " .. words or nil
 			info.problems = info.problems or {}
 
@@ -1283,6 +1422,30 @@ discord.ToDashboard = function(path, body, failed, keys)
 			discord.ShowKeys()
 		end
 	end
+
+	return again, last
+end
+
+-- how often something goes to the dashboard, in seconds: "dataminutes" or "graphminutes", the sliders of the menu
+discord.Every = function(name)
+	local least, most, usual = 1, 15, 4
+
+	if name == "graphminutes" then
+		least, most, usual = 5, 60, 60
+	end
+
+	return math.clamp(math.floor(tonumber(cfg.webhook[name]) or usual), least, most) * 60
+end
+
+-- not while a slider is being moved: it goes past many numbers
+discord.Settled = function()
+	return os.clock() - (discord.moved or -10) >= 3
+end
+
+-- how long to wait for the next data. soon: something did not work
+discord.DataPause = function(soon)
+	local pause = discord.Every("dataminutes")
+	return soon and math.min(60, pause) or pause
 end
 
 -- asks the dashboard about a key and adds our account when it isn't there yet. Returns whether it can be used and whether
@@ -1373,6 +1536,17 @@ discord.DashboardInfo = function()
 
 	if #discord.Keys() == 0 then
 		table.insert(lines, "No API key")
+	end
+
+	table.insert(lines, "Graph: " .. discord.GraphText())
+	table.insert(lines, "Minutes: data " .. discord.Every("dataminutes") / 60 .. ", graph " .. discord.Every("graphminutes") / 60)
+
+	if discord.repaired then
+		table.insert(lines, "Changed for the site: " .. table.concat(discord.repaired, ", "))
+	end
+
+	if discord.graphError then
+		table.insert(lines, "Error in the graph: " .. discord.graphError)
 	end
 
 	local first, second = discord.CleanKey(cfg.webhook.key), discord.CleanKey(cfg.webhook.key2)
@@ -4884,6 +5058,23 @@ do
 				if left then
 					title2.TextXAlignment = Enum.TextXAlignment.Left
 					title2.Position = UDim2.new(0, 0, 0.5, -10)
+				end
+
+				-- between the name and the number
+				if options and options.Tooltip then
+					local hint = Instance.new("ImageButton")
+					hint.Name = "Hint"
+					hint.AutoButtonColor = false
+					hint.BackgroundTransparency = 1
+					hint.Image = "rbxassetid://10723415903"
+					hint.ImageTransparency = 0.5
+					hint.Position = UDim2.new(1, -58, 0, 2.5)
+					hint.Size = UDim2.new(0, 15, 0, 15)
+					hint.Parent = clone5
+
+					hint.MouseButton1Click:Connect(function()
+						ui.Notify(sliderTitle, options.Tooltip)
+					end)
 				end
 
 				local function v90(v91)
@@ -48343,11 +48534,156 @@ Content-Disposition: form-data; name="payload_json"
 		end
 	end
 
-	discord.SendGraph = function(v121, isTest)
-		if not (not state.disconnect and not ((not cfg.webhook.graph or cfg.webhook.graphurl == "") and not discord.DashboardOn())) then
+	-- when the dashboard gets the next graph
+	discord.GraphDue = function()
+		local every = discord.Every("graphminutes")
+		local start, last = discord.start, discord.graphLast
+
+		if not last then
+			-- the first one comes early: it shows whether it works, and there is something to see
+			return start + math.min(600, every)
+		elseif last < start + every - 300 then
+			return start + every
+		end
+
+		return last + every
+	end
+
+	-- where the graph is, for the menu. The second result: true is good, false is a problem
+	discord.GraphText = function()
+		if #discord.Keys() == 0 then
+			return "needs an API key"
+		elseif not cfg.webhook.dashboard or not discord.hourstart or not threads:Get("webhookgraph") then
+			return "turn on Enabled first"
+		end
+
+		local time = os.date("%H:%M", discord.GraphDue())
+
+		if discord.graphProblem then
+			return string.sub(discord.graphProblem, 1, 80) .. (discord.graphWaiting and ", trying again" or ", next one at " .. time), false
+		elseif discord.graphSent then
+			return "sent " .. discord.graphSent .. ", next one at " .. time, true
+		end
+
+		return "first one at " .. time
+	end
+
+	-- the graph as if the hour ended now: what was collected is moved to its end, and the end of the hour before (last) comes
+	-- in front of it. The original stays as it is
+	discord.GraphView = function(graph, seconds, last)
+		local view = deepCopy(graph)
+		local history = discord.statHistory or {}
+		local missing = 3600 - seconds
+		local honey = localPlayer.CoreStats.Honey.Value
+
+		-- what was done an hour ago
+		if #history > 60 then
+			view.statsold = deepCopy(history[1])
+		end
+
+		if missing > 60 then
+			local minutes = math.floor(missing / 60)
+			missing = minutes * 60
+
+			-- by: where the new hour begins. length: how long the old one was
+			local function join(new, old, by, length)
+				local list = {}
+
+				for k, value in pairs(old or {}) do
+					local place = tonumber(k) + by - length
+
+					if place >= 0 and place < by then
+						list[tostring(place)] = value
+					end
+				end
+
+				for k, value in pairs(new) do
+					list[tostring(tonumber(k) + by)] = value
+				end
+
+				return list
+			end
+
+			-- the same for something that is only written down when it changes: what was going on at the beginning, too
+			local function joinChanges(new, old, usual)
+				local list = join(new, old, missing, 3600)
+				local best = nil
+
+				for k, value in pairs(old or {}) do
+					local place = tonumber(k) + missing - 3600
+
+					if place <= 0 and (not best or place > best) then
+						best = place
+						list["0"] = value
+					end
+				end
+
+				if list["0"] == nil then
+					list["0"] = usual
+				end
+
+				return list
+			end
+
+			view.honey_values = join(graph.honey_values, last and last.honey_values, minutes, 60)
+			view.backpack_values = join(graph.backpack_values, last and last.backpack_values, missing, 3600)
+			view.field = joinChanges(graph.field, last and last.field)
+			view.status_changes = joinChanges(graph.status_changes, last and last.status_changes, 3)
+			-- the time before is not counted twice, and the time before we started is nobody's time
+			view.missing, view.full = missing, last ~= nil
+
+			if not last then
+				local first = graph.honey_values["0"] or honey
+
+				for i = 0, minutes - 1 do
+					view.honey_values[tostring(i)] = first
+				end
+
+				view.backpack_values["0"] = 0
+				view.status_changes[tostring(missing)] = view.status_changes[tostring(missing)] or 3
+			end
+
+			for _, group in ipairs({ "buff_values", "buff_values2" }) do
+				for k, list in pairs(view[group]) do
+					view[group][k] = join(list, last and last[group][k], minutes * 10, 600)
+				end
+			end
+		end
+
+		view.honey_values["60"] = honey
+		return view
+	end
+
+	-- keeps what did not get through, and says how it is going
+	discord.GraphSentTo = function(copy, keys)
+		local again, problem = discord.ToDashboard("graph", copy, "Failed to send graph to dashboard", keys, true)
+
+		if #again > 0 then
+			local tries = discord.graphWaiting and discord.graphWaiting.copy == copy and discord.graphWaiting.tries + 1 or 1
+			-- after an hour it is too old
+			discord.graphWaiting = tries <= 12 and { copy = copy, keys = again, tries = tries, time = os.clock() + (tries < 3 and 60 or 300) } or nil
+		else
+			discord.graphWaiting = nil
+		end
+
+		discord.graphProblem = problem
+
+		if not problem then
+			discord.graphSent = os.date("%H:%M")
+		end
+
+		discord.ShowKeys()
+	end
+
+	-- onlyDashboard: not to the Discord webhook. notDashboard: only there
+	discord.SendGraph = function(v121, isTest, onlyDashboard, notDashboard)
+		if not (not state.disconnect and not ((not cfg.webhook.graph or cfg.webhook.graphurl == "") and not discord.DashboardOn())) or not v121.graph or not v121.hourstart then
 			return
 		end
-		local graph = v121.graph
+
+		-- a test works on a copy: the hour goes on as if nothing had happened
+		local graph = isTest and discord.GraphView(v121.graph, os.time() - v121.hourstart, v121.lastGraph) or v121.graph
+		local earned, average = state.honey_earned, state.honey_average
 		local value = localPlayer.CoreStats.Honey.Value
 
 		if not graph.honey_values["0"] then
@@ -48380,12 +48716,17 @@ Content-Disposition: form-data; name="payload_json"
 				end
 			end
 
-			table.insert(planterList, {
-				name = planter.name,
-				field = planter.field,
-				nectar = nectarType or "Unknown",
-				time = string.gsub(planterTimeLeft(planter, nil, cfg.webhook.natro), " left", ""),
-			})
+			-- one that can't be read is left out, or the whole graph would not be sent
+			local readable, timeLeft = pcall(planterTimeLeft, planter, nil, cfg.webhook.natro)
+
+			if readable and planter.name and planter.field then
+				table.insert(planterList, {
+					name = planter.name,
+					field = planter.field,
+					nectar = nectarType or "Unknown",
+					time = string.gsub(tostring(timeLeft), " left", ""),
+				})
+			end
 		end
 
 		local payload = {
@@ -48409,7 +48750,7 @@ Content-Disposition: form-data; name="payload_json"
 			honey_change = changeText,
 			honey_earned = state.honey_earned,
 			honey_average = state.honey_average,
-			statsold = discord.statsold,
+			statsold = graph.statsold or discord.statsold,
 			stats = discord.stats,
 			planters = planterList,
 		}
@@ -48418,7 +48759,7 @@ Content-Disposition: form-data; name="payload_json"
 
 		for _, starName in ipairs({ "scorchingstar", "gummystar" }) do
 			if passive == "popstar" then
-				for _, starValue in pairs(payload.buff_values[starName]) do
+				for _, starValue in pairs(payload.buff_values[starName] or {}) do
 					if starValue > 0 then
 						passive = starName
 						break
@@ -48453,17 +48794,21 @@ Content-Disposition: form-data; name="payload_json"
 			local status = payload.status_changes[tostring(statusTime)]
 			local nextTime = statusTimes[i + 1] or 3600
 
+			-- the end of the hour before is already in the time of the whole session
+			local fresh = math.max(0, nextTime - math.max(statusTime, graph.missing or 0))
+			local length = graph.missing and not graph.full and fresh or nextTime - statusTime
+
 			if status ~= 1 then
 				if status ~= 2 then
-					payload.hourOtherTime = payload.hourOtherTime + (nextTime - statusTime)
-					payload.otherTime = payload.otherTime + (nextTime - statusTime)
+					payload.hourOtherTime = payload.hourOtherTime + length
+					payload.otherTime = payload.otherTime + fresh
 				else
-					payload.hourConvertTime = payload.hourConvertTime + (nextTime - statusTime)
-					payload.convertTime = payload.convertTime + (nextTime - statusTime)
+					payload.hourConvertTime = payload.hourConvertTime + length
+					payload.convertTime = payload.convertTime + fresh
 				end
 			else
-				payload.hourGatherTime = payload.hourGatherTime + (nextTime - statusTime)
-				payload.gatherTime = payload.gatherTime + (nextTime - statusTime)
+				payload.hourGatherTime = payload.hourGatherTime + length
+				payload.gatherTime = payload.gatherTime + fresh
 			end
 		end
 
@@ -48476,7 +48821,7 @@ Content-Disposition: form-data; name="payload_json"
 			graph.otherTime = payload.otherTime
 		end
 
-		if discord.DashboardOn() then
+		if discord.DashboardOn() and not notDashboard then
 			local ok, result = pcall(function()
 				local copy = deepCopy(payload)
 				copy.roblox_account_id = tostring(localPlayer.UserId)
@@ -48517,16 +48862,24 @@ Content-Disposition: form-data; name="payload_json"
 					end
 				end
 
-				discord.ToDashboard("graph", copy, "Failed to send graph to dashboard")
+				for _, name in ipairs({ "honey_values", "backpack_values", "static_buff_values", "status_changes", "honey_12h", "buff_values" }) do
+					if next(copy[name]) == nil then
+						copy[name] = discord.EMPTY
+					end
+				end
+
+				discord.GraphSentTo(copy)
 			end)
 
 			if not ok then
 				task.wait()
-				logger.warn(result)
+				discord.graphProblem = "could not be made"
+				discord.graphError = tostring(result)
+				logger.warn("Graph:", result)
 			end
 		end
 
-		if _G.serverurl and not (not cfg.webhook.graph or cfg.webhook.graphurl == "") then
+		if not onlyDashboard and _G.serverurl and not (not cfg.webhook.graph or cfg.webhook.graphurl == "") then
 			local identifyexecutor_ = identifyexecutor and identifyexecutor()
 			local graphImage = nil
 
@@ -48581,20 +48934,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		end
 
 		if isTest then
-			if not payload.buff_values.scorchingstar then
-				payload.buff_values.scorchingstar = {}
-			end
-
-			if not payload.buff_values.gummystar then
-				payload.buff_values.gummystar = {}
-			end
-
-			if not payload.buff_values.popstar then
-				payload.buff_values.popstar = {}
-			end
-
-			state.honey_earned = nil
-			state.honey_average = nil
+			state.honey_earned, state.honey_average = earned, average
 		end
 	end
 
@@ -48609,9 +48949,16 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			threads:Add("webhookgraph", function()
 				v121.hourstart = os.time()
 				v121.start = os.time()
+				v121.graphProblem, v121.graphSent, v121.graphWaiting = nil, nil, nil
+				v121.graphLast, v121.lastGraph, v121.statHistory = nil, nil, {}
+				-- what we are doing already
+				v121.graph.status_changes["0"] = v121.laststatus
+				v121.graph.field["0"] = v121.lastfield
 				local lastBucket = -1
+				local statsAt = -1
 
-				while true do
+				-- one second of the hour. Returns whether the hour is over
+				local function collect()
 					local hourstart = v121.hourstart
 					local elapsedSeconds = os.time() - hourstart
 					local elapsedMinutes = math.floor(elapsedSeconds / 60)
@@ -48621,6 +48968,16 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 
 					if pollenPercent > 100 then
 						pollenPercent = 100
+					end
+
+					-- the numbers of the last hour, one for each minute
+					if statsAt ~= elapsedMinutes then
+						statsAt = elapsedMinutes
+						table.insert(v121.statHistory, deepCopy(discord.stats))
+
+						if #v121.statHistory > 61 then
+							table.remove(v121.statHistory, 1)
+						end
 					end
 
 					graph.honey_values[tostring(elapsedMinutes)] = value
@@ -48691,12 +49048,13 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						graph.static_buff_values[string.lower(nectarName)] = nectarBuff and math.floor(nectarBuff.Size.Y.Scale * 100) or 0
 					end
 
-					if not (elapsedMinutes > 59) then
-						task.wait(1)
-						continue
-					end
-					v121:SendGraph()
+					return elapsedMinutes > 59
+				end
+
+				local function newHour()
+					local graph = v121.graph
 					v121.hourstart = os.time()
+					v121.lastGraph = graph
 					v121.statsold = {}
 					lastBucket = -1
 
@@ -48709,7 +49067,46 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					copy.gatherTime = graph.gatherTime
 					copy.convertTime = graph.convertTime
 					copy.otherTime = graph.otherTime
+					copy.status_changes["0"] = v121.laststatus
+					copy.field["0"] = v121.lastfield
 					v121.graph = copy
+				end
+
+				-- an error in one second must not cost the whole hour
+				local function try(callback, ...)
+					local ok, result = pcall(callback, ...)
+
+					if not ok and v121.graphError ~= tostring(result) then
+						v121.graphError = tostring(result)
+						task.wait()
+						logger.warn("Graph:", result)
+					end
+
+					return ok and result
+				end
+
+				while not (state.ended and state.ended[coroutine.running()]) do
+					local over = try(collect) or os.time() - v121.hourstart >= 3600
+					local waiting = v121.graphWaiting
+					local due = v121.DashboardOn() and v121.Settled() and os.time() >= v121.GraphDue()
+
+					if due then
+						v121.graphLast = os.time()
+					end
+
+					if over then
+						-- Discord gets one every hour, the dashboard only when it is its turn
+						try(v121.SendGraph, v121, false, false, not due)
+						newHour()
+						v121.ShowKeys()
+					elseif due then
+						try(v121.SendGraph, v121, true, true)
+					elseif waiting and os.clock() >= waiting.time and v121.DashboardOn() then
+						waiting.time = math.huge
+						try(v121.GraphSentTo, waiting.copy, waiting.keys)
+					end
+
+					task.wait(1)
 				end
 			end)
 		end
@@ -78577,7 +78974,13 @@ more accurate dodging]],
 				discord.StartDashboard = function()
 					threads:Add("dashboard", function()
 						while true do
-							task.wait(discord.SendDashboard() and 60 or 240)
+							local soon = discord.SendDashboard()
+							local sent = os.clock()
+
+							-- looks at the slider every second, so a new number counts at once
+							repeat
+								task.wait(1)
+							until discord.Settled() and os.clock() - sent >= discord.DataPause(soon)
 						end
 					end)
 				end
@@ -78603,9 +79006,16 @@ more accurate dodging]],
 
 				do
 					local labels = {}
+					local graphLabel = nil
 
 					-- under each box: what the site said about its key
 					discord.ShowKeys = function()
+						if graphLabel then
+							local text, good = discord.GraphText()
+							graphLabel.Text = "Graph: " .. text
+							graphLabel.TextColor3 = good and Color3.fromRGB(120, 230, 120) or good == false and Color3.fromRGB(255, 190, 90) or Color3.fromRGB(200, 200, 200)
+						end
+
 						local first, changed = discord.CleanKey(webhook2.key), false
 
 						for name, label in pairs(labels) do
@@ -78683,6 +79093,26 @@ more accurate dodging]],
 						labels[name] = label
 					end
 
+					-- the loops look at the new number themselves
+					local function moved()
+						discord.moved = os.clock()
+						discord.ShowKeys()
+					end
+
+					dashboardFolder.AddSlider("Send Data & Test Keys (min)", moved, 1, 15, "webhook", "dataminutes", {
+						Left = true,
+						Tooltip = "How often your stats go to the dashboard and\nthe API keys are tested. The site shows Idle\nafter 5 minutes without data, Offline after 15",
+					})
+
+					dashboardFolder.AddSlider("Send Graph (min)", moved, 5, 60, "webhook", "graphminutes", {
+						Left = true,
+						Tooltip = "How often a new graph goes to the dashboard.\nIt always shows the last 60 minutes. The site\nonly makes a few new images at a time",
+					})
+
+					graphLabel = dashboardFolder.AddLabel("")
+					graphLabel.TextWrapped = true
+					graphLabel.TextTruncate = Enum.TextTruncate.AtEnd
+					graphLabel.Size = UDim2.new(1, -20, 0, 34)
 					discord.ShowKeys()
 				end
 
@@ -78710,6 +79140,25 @@ more accurate dodging]],
 				state.copyInfo["Dashboard Info"] = function()
 					return discord.DashboardInfo(), "Copied, your keys are not in it"
 				end
+
+				dashboardFolder.AddButton("Send Graph Now", function()
+					if not discord.DashboardOn() or not discord.hourstart then
+						ui.Notify("Dashboard", "Turn on Enabled and paste an API key first")
+						return
+					elseif os.time() - discord.hourstart < 60 and not discord.graphSent then
+						ui.Notify("Dashboard", "Started a moment ago, try again in a minute")
+						return
+					end
+
+					local ok, problem = pcall(discord.SendGraph, discord, true, true)
+
+					if not ok then
+						discord.graphError = tostring(problem)
+						logger.warn("Graph:", problem)
+					end
+
+					ui.Notify("Dashboard", ok and "Graph: " .. discord.GraphText() or "The graph could not be made, see the console")
+				end, 125)
 
 				dashboardFolder.AddLabel("Made by rosegoldisntgay")
 
@@ -80016,7 +80465,7 @@ startAtlas = function()
 	-- year, month, day, number of the update that day. Raise it with every update: when several copies
 	-- are started, the one with the highest number stays
 	-- edition: main and Maximus count on their own, so between these two the one that was started last stays
-	local thisCopy = { build = 26123104, edition = "main" }
+	local thisCopy = { build = 26123106, edition = "main" }
 
 	thisCopy.tell = function(message)
 		warn("Atlas: " .. message)
