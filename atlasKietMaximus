@@ -168,6 +168,8 @@ local cfg = {
 		decorintro = false,
 		textureintro = false,
 		preciseintro = false,
+		-- settings are hidden in the menu while the switch they belong to is off
+		compactmenu = true,
 		-- pictures of tokens that were learned from the quests, as "rage=1,bomb=2"
 		tokenpictures = "",
 	},
@@ -258,6 +260,8 @@ local cfg = {
 		feedbees = false,
 		levelbees = false,
 		treats = false,
+		-- how much of the honey one purchase of Treats may cost, in percent
+		treatshoney = 25,
 		rj = false,
 		rjbl = false,
 		beebear = false,
@@ -766,7 +770,8 @@ local cfg = {
 		beequips = false,
 		questdone2 = true,
 		questprogress = false,
-		disconnect = false,
+		-- was "disconnect" as long as nothing read it. The message was always sent, so it starts turned on
+		senddisconnect = true,
 		disconnectid = "",
 		graph = false,
 		graphurl = "",
@@ -3118,7 +3123,7 @@ do
 
 		local clone = uiParts.bar:Clone()
 		local indicator = clone.Indicator
-		clone.Title.Text = "Atlas Console"
+		clone.Title.Text = "KietMaximus Console"
 		clone.Parent = Frame8
 
 		clone.InputBegan:Connect(function(n)
@@ -3141,6 +3146,10 @@ do
 		logger.toggle = function(visible2)
 			logger.visible = visible2
 			Frame8.Visible = visible2
+
+			if uiLook.showConsole then
+				uiLook.showConsole(visible2)
+			end
 		end
 
 		logger.size = function()
@@ -3255,7 +3264,7 @@ do
 							threadCount += 1
 
 							threads:Add(threadCount, function()
-								discord.Send("Atlas Console", "```" .. table.concat(linesCopy, "\n") .. "```", true)
+								discord.Send("KietMaximus Console", "```" .. table.concat(linesCopy, "\n") .. "```", true)
 							end)
 						end
 					end
@@ -3381,11 +3390,18 @@ do
 			end
 		end)
 
+		uiLook.bar = clone
+		uiLook.open = true
+
+		uiLook.setOpen = function(open)
+			uiLook.open = open
+			clone.Frame.Visible = open
+			TweenService:Create(ImageLabel, TweenInfo.new(0.1, Enum.EasingStyle.Linear, Enum.EasingDirection.In), { Size = open and UDim2.new(0, vector22.X, 0, vector22.Y) or UDim2.new(0, vector22.X, 0, 25) }):Play()
+			TweenService:Create(indicator, TweenInfo.new(0.1, Enum.EasingStyle.Linear, Enum.EasingDirection.In), { Rotation = open and 90 or 180 }):Play()
+		end
+
 		indicator.MouseButton1Click:Connect(function()
-			visible = not visible
-			clone.Frame.Visible = visible
-			TweenService:Create(ImageLabel, TweenInfo.new(0.1, Enum.EasingStyle.Linear, Enum.EasingDirection.In), { Size = visible and UDim2.new(0, vector22.X, 0, vector22.Y) or UDim2.new(0, vector22.X, 0, 25) }):Play()
-			TweenService:Create(indicator, TweenInfo.new(0.1, Enum.EasingStyle.Linear, Enum.EasingDirection.In), { Rotation = visible and 90 or 180 }):Play()
+			uiLook.setOpen(not uiLook.open)
 		end)
 	end
 
@@ -3561,7 +3577,15 @@ do
 	ImageLabel4.Parent = Frame10
 
 	TextBox.Changed:Connect(function()
-		if #TextBox.Text > 0 and TextBox.Text ~= "Search" then
+		local searching = #TextBox.Text > 0 and TextBox.Text ~= "Search"
+
+		-- it may be one of the hidden settings that is looked for
+		if state.searching ~= searching and (searching or state.searching) then
+			state.searching = searching
+			state.nestMenu()
+		end
+
+		if searching then
 			for _, child in ipairs(ScrollingFrame:GetChildren()) do
 				if child.Name == "TextButton" then
 					child.Visible = string.find(string.lower(child.Text), string.lower(TextBox.Text), 1, true) ~= nil
@@ -3581,6 +3605,197 @@ do
 			end
 		end
 	end)
+	-- the search and the console, next to the arrow of the title bar
+	do
+		local function barButton(name, offset)
+			local button = Instance.new("TextButton")
+			button.Name = name
+			button.AutoButtonColor = false
+			button.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+			button.BackgroundTransparency = 1
+			button.BorderSizePixel = 0
+			button.Font = Enum.Font.GothamBold
+			button.Text = ""
+			button.TextColor3 = Color3.fromRGB(255, 255, 255)
+			button.TextSize = 12
+			button.Position = UDim2.new(1, offset, 0, 2)
+			button.Size = UDim2.new(0, 22, 0, 20)
+			local corner = Instance.new("UICorner")
+			corner.CornerRadius = UDim.new(0, 4)
+			corner.Parent = button
+			button.Parent = uiLook.bar
+			return button
+		end
+
+		-- a button is lighter while what it shows is there
+		local function light(button, on)
+			button.BackgroundTransparency = on and 0.8 or 1
+		end
+
+		local consoleButton = barButton("ConsoleButton", -51)
+		consoleButton.Text = ">_"
+
+		uiLook.showConsole = function(shown)
+			light(consoleButton, shown)
+		end
+
+		uiLook.showConsole(logger.visible)
+
+		consoleButton.MouseButton1Click:Connect(function()
+			local show = not logger.visible
+			local switch = controls and controls["Show Console"]
+
+			-- the switch in the Debug tab goes with it, so it is saved
+			if switch then
+				switch.Set(show)
+			else
+				logger.toggle(show)
+			end
+		end)
+
+		local searchButton = barButton("SearchButton", -76)
+		local icon = Instance.new("ImageLabel")
+		icon.Name = "Picture"
+		icon.BackgroundTransparency = 1
+		icon.Image = "rbxassetid://10734943674"
+		icon.Position = UDim2.new(0.5, -7, 0.5, -7)
+		icon.Size = UDim2.new(0, 14, 0, 14)
+		icon.Parent = searchButton
+		local field = Instance.new("TextBox")
+		field.Name = "SearchField"
+		field.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		field.BackgroundTransparency = 0.88
+		field.BorderSizePixel = 0
+		field.ClearTextOnFocus = false
+		field.ClipsDescendants = true
+		field.Font = Enum.Font.GothamBold
+		field.PlaceholderColor3 = Color3.fromRGB(170, 170, 170)
+		field.PlaceholderText = "Search a setting"
+		field.Text = ""
+		field.TextColor3 = Color3.fromRGB(237, 237, 237)
+		field.TextSize = 11.5
+		field.Position = UDim2.new(1, -232, 0, 3)
+		field.Size = UDim2.new(0, 152, 0, 18)
+		field.Visible = false
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, 4)
+		corner.Parent = field
+		field.Parent = uiLook.bar
+
+		-- it is the same search as the box above the tabs, so both have the same text
+		field:GetPropertyChangedSignal("Text"):Connect(function()
+			if TextBox.Text ~= field.Text then
+				TextBox.Text = field.Text
+			end
+		end)
+
+		TextBox:GetPropertyChangedSignal("Text"):Connect(function()
+			if field.Text ~= TextBox.Text then
+				field.Text = TextBox.Text
+			end
+		end)
+
+		-- a second click ends the search
+		searchButton.MouseButton1Click:Connect(function()
+			field.Visible = not field.Visible
+			light(searchButton, field.Visible)
+
+			if not field.Visible then
+				field.Text = ""
+				return
+			end
+
+			if not uiLook.open then
+				uiLook.setOpen(true)
+			end
+
+			field:CaptureFocus()
+		end)
+	end
+
+
+	-- what Auto Quest is allowed to do also needs the settings of the other tabs
+	state.questUses = function(kind)
+		return function()
+			return cfg.autoquest.enabled and cfg.autoquest[kind]
+		end
+	end
+
+	-- the texts behind the buttons of the Copy Info folder, by their names. The second result is what to tell
+	state.copyInfo = {}
+
+	state.copyText = function(title, text, note)
+		local copy = setclipboard or toclipboard
+		local file = "atlas/" .. string.gsub(string.lower(title), " ", "-") .. ".txt"
+
+		if copy and pcall(copy, text) then
+			ui.Notify(title, note or "Copied, paste it wherever you want to send it")
+		elseif pcall(writefile, file, text) then
+			ui.Notify(title, "Saved as " .. file)
+		else
+			ui.Notify(title, "Your executor can't copy or save text")
+		end
+	end
+
+	-- Lines that only matter while a switch is on are hidden while it is off. A folder adds them with Nest
+	local nests = {}
+
+	state.menuFull = function()
+		return cfg.vars.compactmenu == false or state.searching == true
+	end
+
+	state.nestMenu = function()
+		if not cfg then
+			return
+		end
+
+		local full = state.menuFull()
+		local hidden, changed = {}, {}
+
+		local function shown(line)
+			if full or not line.nest then
+				return true
+			end
+
+			for _, parent in ipairs(line.nest.parents) do
+				if type(parent) == "function" then
+					if parent() then
+						return true
+					end
+				elseif parent.isOn() and shown(parent) then
+					return true
+				end
+			end
+
+			return false
+		end
+
+		for _, nest in ipairs(nests) do
+			for _, line in ipairs(nest.lines) do
+				local visible = shown(line)
+
+				if line.frame.Visible ~= visible then
+					line.frame.Visible = visible
+					changed[nest.folder] = true
+				end
+
+				for _, parent in ipairs(nest.parents) do
+					if type(parent) == "table" then
+						hidden[parent] = (hidden[parent] or 0) + (visible and 0 or 1)
+					end
+				end
+			end
+		end
+
+		-- "+3" next to a switch: that many settings come up when it is turned on
+		for parent, count in pairs(hidden) do
+			parent.setHidden(count)
+		end
+
+		for folder in pairs(changed) do
+			folder.Refresh()
+		end
+	end
 
 	ui.AddTab = function(tabName, image, twoColumn, v71)
 		local clone = uiParts.tabbutton:Clone()
@@ -3695,6 +3910,14 @@ do
 			textButton.Text = "   " .. folderName
 			clone4.Parent = isDesktop and useRightColumn and clone2 or clone3
 
+			-- the lines in here by their names, for Nest. Of several with one name it is the last one
+			local lines = {}
+
+			local function addLine(name, frame, isOn, setHidden)
+				lines[name] = { frame = frame, isOn = isOn, setHidden = setHidden }
+				lines[frame] = lines[name]
+			end
+
 			folderApi.AddHorizontalAlignment = function(n)
 				local H = uiParts.ha:Clone()
 
@@ -3710,6 +3933,7 @@ do
 				L.Text = n
 				L.Size = UDim2.new(1, 0, 0, 17)
 				L.Parent = box
+				addLine(n, L)
 				table.insert(fieldClones, { n, clone })
 				return L
 			end
@@ -3724,6 +3948,7 @@ do
 
 				clone5.Text = text
 				clone5.Parent = box
+				addLine(text, clone5)
 
 				clone5.MouseButton1Click:Connect(function()
 					threadCount += 1
@@ -3756,6 +3981,28 @@ do
 				local title2 = switch.Title
 				title2.Text = text
 				clone5.Parent = box
+				local titleText, hiddenLines = text, 0
+
+				local function showTitle()
+					title2.RichText = hiddenLines > 0
+					title2.Text = hiddenLines > 0 and string.format('%s <font size="11" color="#8f8f8f">+%d</font>', titleText, hiddenLines) or titleText
+				end
+
+				-- belongs to the switch above it
+				if options and options.Child then
+					switch.Position = UDim2.new(0, 24, 0, 0)
+
+					for _, spot in ipairs({ { 9, 3, 2, 8 }, { 9, 10, 10, 2 } }) do
+						local line = Instance.new("Frame")
+						line.Name = "Branch"
+						line.BackgroundColor3 = Color3.new(0.784314, 0.784314, 0.784314)
+						line.BackgroundTransparency = 0.4
+						line.BorderSizePixel = 0
+						line.Position = UDim2.new(0, spot[1], 0, spot[2])
+						line.Size = UDim2.new(0, spot[3], 0, spot[4])
+						line.Parent = clone5
+					end
+				end
 
 				if options and options.Icon then
 					state.switchPicture(switch, options.Icon)
@@ -3834,6 +4081,8 @@ do
 							saveConfig()
 						end
 
+						state.nestMenu()
+
 						if callback then
 							callback(isOn)
 						end
@@ -3849,13 +4098,16 @@ do
 						saveConfig()
 					end
 
+					state.nestMenu()
+
 					if callback then
 						callback(isOn)
 					end
 				end
 
 				switchApi.SetTitle = function(text2)
-					title2.Text = text2
+					titleText = text2
+					showTitle()
 				end
 
 				switchApi.IsVisible = function()
@@ -3865,6 +4117,15 @@ do
 				switchApi.SetVisible = function(visible2)
 					clone5.Visible = visible2
 				end
+
+				addLine(text, clone5, function()
+					return isOn
+				end, function(count)
+					if hiddenLines ~= count then
+						hiddenLines = count
+						showTitle()
+					end
+				end)
 
 				table.insert(fieldClones, { text, clone })
 				return switchApi
@@ -3881,6 +4142,7 @@ do
 
 				textBox.PlaceholderText = placeholderText
 				clone5.Parent = box
+				addLine(placeholderText, clone5)
 
 				textBox.FocusLost:Connect(function()
 					if not options or not options.Number then
@@ -3936,6 +4198,7 @@ do
 				local indicator = textButton2.Indicator
 				textButton2.Text = "   " .. dropdownTitle
 				clone5.Parent = box
+				addLine(dropdownTitle, clone5)
 				local blacklist = options and options.Blacklist
 				local multiple = options and options.Multiple
 				local field = options and options.Field
@@ -4393,6 +4656,7 @@ do
 				local sliderApi = {}
 				local clone5 = uiParts.slider:Clone()
 				clone5.Parent = box
+				addLine(sliderTitle, clone5)
 				local button = clone5.Button
 				local indicator = clone5.Indicator
 				local value = clone5.Value
@@ -4475,6 +4739,7 @@ do
 				P.Size = UDim2.new(0, o, 0, 20)
 				P.Text = n
 				P.Parent = box
+				addLine(n, P)
 
 				P.MouseButton1Click:Connect(function()
 					ui.Modal(Z, y, p)
@@ -4711,6 +4976,28 @@ do
 				v76 = visible2
 				TweenService:Create(clone4, TweenInfo.new(0.08, Enum.EasingStyle.Linear, Enum.EasingDirection.In), { Size = visible2 and UDim2.new(1, 0, 0, measuredHeight) or UDim2.new(1, 0, 0, 23) }):Play()
 				TweenService:Create(textButton.Indicator, TweenInfo.new(0.08, Enum.EasingStyle.Linear, Enum.EasingDirection.In), { Rotation = visible2 and 90 or 180 }):Play()
+			end
+
+			-- Nest("Auto X", "Minimum Level", ...): these lines are hidden while Auto X is off. A line can be given by its name
+			-- or by its label. With a list of switches one that is on is enough, and a function in it counts as a switch
+			folderApi.Nest = function(parents, ...)
+				local nest = { folder = folderApi, parents = {}, lines = {} }
+
+				for _, parent in ipairs(type(parents) == "table" and parents or { parents }) do
+					table.insert(nest.parents, type(parent) == "function" and parent or lines[parent])
+				end
+
+				for _, name in ipairs({ ... }) do
+					local line = lines[name]
+
+					if line and #nest.parents > 0 then
+						line.nest = nest
+						table.insert(nest.lines, line)
+					end
+				end
+
+				table.insert(nests, nest)
+				state.nestMenu()
 			end
 
 			folderApi.Refresh = function()
@@ -6993,7 +7280,7 @@ do
 		local reported = state.disconnect
 
 		if not state.disconnect then
-			local webhook = cfg.webhook.enabled and cfg.webhook.url ~= ""
+			local webhook = cfg.webhook.enabled and cfg.webhook.senddisconnect and cfg.webhook.url ~= ""
 			local dashboard = cfg.webhook.dashboard and cfg.webhook.key ~= ""
 
 			if webhook or dashboard then
@@ -50730,7 +51017,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			if not autofarm.farmcombococonuts then
 				if not (not standInPrecise and not autofarm.farmprecise and not autofarm.farmprecisemark) then
 					precision = buffs.Precision
-					preciseMarkActive = autofarm.farmprecisemark and precision and precision.Text.Text == "x10" and precision.Percent.Size.Y.Scale > 0.5
+					preciseMarkActive = autofarm.farmprecisemark and precision and precision.Text.Text == "x10" and precision.Percent.Size.Y.Scale > autofarm.precisemin / 60
 					preciseMarkCount = 0
 
 					if scorchingStarAura then
@@ -52108,7 +52395,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					if not (os.clock() - time > 30 or comboamount2.amount < comboamount) then
 						if not (not standInPrecise and not autofarm.farmprecise and not autofarm.farmprecisemark) then
 							precision = buffs.Precision
-							preciseMarkActive = autofarm.farmprecisemark and precision and precision.Text.Text == "x10" and precision.Percent.Size.Y.Scale > 0.5
+							preciseMarkActive = autofarm.farmprecisemark and precision and precision.Text.Text == "x10" and precision.Percent.Size.Y.Scale > autofarm.precisemin / 60
 							preciseMarkCount = 0
 
 							if scorchingStarAura then
@@ -53503,7 +53790,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 
 			if not (not standInPrecise and not autofarm.farmprecise and not autofarm.farmprecisemark) then
 				precision = buffs.Precision
-				preciseMarkActive = autofarm.farmprecisemark and precision and precision.Text.Text == "x10" and precision.Percent.Size.Y.Scale > 0.5
+				preciseMarkActive = autofarm.farmprecisemark and precision and precision.Text.Text == "x10" and precision.Percent.Size.Y.Scale > autofarm.precisemin / 60
 				preciseMarkCount = 0
 
 				if scorchingStarAura then
@@ -63052,7 +63339,7 @@ do
 				swapSnailConfig(saved)
 
 				local precision = buffs.Precision
-				local stacked = precision ~= nil and precision.Text.Text == "x10" and precision.Percent.Size.Y.Scale > 0.5
+				local stacked = precision ~= nil and precision.Text.Text == "x10" and precision.Percent.Size.Y.Scale > cfg.autofarm.precisemin / 60
 
 				if not stacked and cfg.combat.snailprecise ~= false then
 					-- step 1: collect Precise until x10
@@ -64509,6 +64796,120 @@ do
 			end,
 		}
 
+		-- makes sure that there are this many Treats. The ones that are missing are bought at the Treat Shop next to
+		-- Mother Bear, when that is allowed and does not cost more than the set part of our honey
+		questData.buyTreats = function(needed)
+			local autoquest = cfg.autoquest
+
+			local function missing()
+				return needed - ((gameApi:Cache("Eggs") or {}).Treat or 0)
+			end
+
+			local amount = missing()
+
+			if amount <= 0 then
+				return true
+			elseif not autoquest.treats or amount == math.huge or os.clock() < (questData.treatwait or 0) then
+				return false
+			end
+
+			local package = { Category = "Eggs", Type = "Treat", Amount = amount }
+			local honey = localPlayer.CoreStats.Honey
+			-- the game knows the price: 100 honey for the first one, more for each that was bought, never more than 10,000
+			local ok, cost = pcall(secureCall, gameApi.ItemPackages.GetCost, package, gameApi:Cache())
+			local price = ok and type(cost) == "table" and not cost[2] and (cost[1] or cost)
+
+			if not price or price.Category ~= "Honey" or type(price.Amount) ~= "number" then
+				questData.treatwait = os.clock() + 300
+				logger.warn("Auto Quest: no price found for Treats:", ok and "" or cost)
+				return false
+			end
+
+			local about = formatNumber(amount) .. " Treats for " .. formatNumber(price.Amount) .. " honey"
+
+			if price.Amount > honey.Value * autoquest.treatshoney / 100 then
+				if os.clock() >= (questData.treattold or 0) then
+					questData.treattold = os.clock() + 600
+					logger.log("Auto Quest: did not buy " .. about .. ", that is more than " .. autoquest.treatshoney .. "% of what you have")
+				end
+
+				return false
+			end
+
+			local spot = nil
+			local shops = {}
+
+			pcall(function()
+				for _, shop in ipairs(workspace.Shops:GetChildren()) do
+					table.insert(shops, shop.Name)
+					local items = shop:FindFirstChild("Items")
+					local item = items and (items:FindFirstChild("Treat") or items:FindFirstChild("Treats"))
+					local part = item and (item:IsA("BasePart") and item or item:FindFirstChildWhichIsA("BasePart", true))
+					spot = spot or part and part.Position
+				end
+			end)
+
+			local npc = workspace.NPCs:FindFirstChild("Mother Bear")
+			local place = npc and npc:FindFirstChild("Platform") and npc.Platform.Position or spot
+
+			if not place then
+				questData.treatwait = os.clock() + 300
+				logger.warn("Auto Quest: Treat Shop not found. Shops: " .. table.concat(shops, ", "))
+				return false
+			end
+
+			questData:Status("Auto Quest: Buying", about)
+			local there, problem = pcall(goTo, place, "Treat Shop")
+
+			if not there then
+				questData.treatwait = os.clock() + 300
+				error(problem, 0)
+			elseif state.stop or not autoquest.treats then
+				return false
+			end
+
+			local before = honey.Value
+			local answers = {}
+
+			for round = 1, 2 do
+				if round == 2 then
+					-- some shops only sell to somebody who stands right at the item
+					if not spot or distanceTo(spot, true) < 5 then
+						break
+					end
+
+					pcall(walkTo, spot, 5, 4)
+				end
+
+				local answer = table.pack(pcall(gameApi.Event, gameApi, "ItemPackageEvent", "Purchase", package))
+				table.insert(answers, tostring(answer[1]) .. " " .. tostring(answer[2]))
+
+				-- once it is paid it is never bought a second time, only waited for
+				local tries = 0
+
+				while tries < 6 or tries < 20 and before - honey.Value > price.Amount / 2 do
+					tries += 1
+					gameApi:CacheUpdate()
+
+					if missing() <= 0 then
+						inventory.time.Treat = nil
+						logger.log("Auto Quest: Bought", about)
+						return true
+					end
+
+					task.wait(0.5)
+				end
+
+				if before - honey.Value > price.Amount / 2 then
+					break
+				end
+			end
+
+			questData.treatwait = os.clock() + 300
+			logger.warn("Auto Quest: the Treat Shop did not sell " .. about .. ", trying again in 5 minutes. Answers: " .. table.concat(answers, ", ") .. ". Shops: " .. table.concat(shops, ", "))
+			return false
+		end
+
 		local function v132(label)
 			local v134 = 0
 			local dialog = gameGui.Dialog
@@ -64723,6 +65124,9 @@ do
 														v140.Type = "Feed"
 														v140.Progress = v138
 														table.insert(data2, v140)
+													elseif v140.Type == "Level" then
+														v140.Level = v139.Level
+														table.insert(data2, v140)
 													elseif v140.Type ~= "Blooms" then
 														if v140.Type == "Craft" or v140.Type == "Share" or v140.Type == "RJ" or v140.Type == "Donate" then
 															v140.Progress = v138
@@ -64928,79 +65332,58 @@ do
 						end
 
 						if v134.Type == "Level" then
-							local ok16 = not questData.feedtime
+							-- once for each reading of the quests. Not with the clock of the feeding quests, they would always be first
+							if not v134.Tried and os.clock() >= (questData.leveltime or 0) then
+								v134.Tried = true
+								local level = tonumber(v134.Level or string.match(v134.Description, "Level (%d+)"))
 
-							if not ok16 then
-								local feedtime = questData.feedtime
-								ok16 = not not (os.clock() - feedtime > 3)
-							end
-
-							if ok16 then
-								local v135, v136
-
-								if not v134.Progress then
-									v135, v136 = string.match(string.gsub(v134.Description, ",", ""), "(%d+%a?)/(%d+%a?)")
-								else
-									v135 = v134.Progress[2]
-									v136 = v134.Progress[3]
-								end
-
-								questData.feedtime = os.clock()
-								local level = v134.Level or string.match(v134.Description, "Level (%d+)")
-								if not v135 or not v136 or not level then
+								if not level then
 									continue
 								end
-								local v137 = tonumber(v135)
-								local v138 = tonumber(v136)
-								local v139 = tonumber(level)
+
 								local Honeycomb = gameApi:Cache("Honeycomb")
-								local v140 = nil
+								local bee = nil
 
-								while not v140 and v139 > 0 do
-									for k in pairs(Honeycomb) do
-										for k2 in pairs(Honeycomb[k]) do
-											local v141 = Honeycomb[k][k2]
+								-- the bee that needs the least for this level, or else for the one before
+								while not bee and level > 0 do
+									for col in pairs(Honeycomb) do
+										for row, cell in pairs(Honeycomb[col]) do
 											-- max level bees have no next level
-											local v142 = (questData.bond[v141.Lvl] or math.huge) - v141.Bond
+											local needed = (questData.bond[cell.Lvl] or math.huge) - cell.Bond
 
-											if not (v141.Lvl + 1 ~= v139 or not (not v140 or v142 < v140.Needed)) then
-												v140 = { Col = k, Row = k2, Needed = v142 }
+											if cell.Lvl + 1 == level and (not bee or needed < bee.Needed) then
+												bee = { Col = col, Row = row, Needed = needed }
 											end
 										end
 									end
 
-									if not v140 then
-										v139 -= 1
-									end
+									level -= 1
 								end
 
-								if not v140 or not inventory:Has({ Treat = math.ceil(v140.Needed / 10) }) then
+								local treats = bee and math.max(math.ceil(bee.Needed / 10), 1)
+
+								if not bee or not questData.buyTreats(treats) then
 									continue
 								end
 
-								if not v134.Progress or not v134.Level then
-									questData:Status("Debug:", "lvl", v139, v137 .. " / " .. v138, v134.Description)
-								end
-
-								local col = v140.Col
-								local row = v140.Row
-								questData:Status("Auto Quest: Feeding x" .. math.ceil(v140.Needed / 10), "Treats to bee at", col, row)
+								questData:Status("Auto Quest: Feeding x" .. treats, "Treats to bee at", bee.Col, bee.Row)
 
 								if distanceTo(localPlayer.SpawnPos.Value.Position, true) > 9 then
 									goTo(localPlayer.SpawnPos.Value.Position, "Hive")
 									task.wait(0.5)
 								end
 
-								local ConstructHiveCellFromEgg, v141, v142, v143, v144 = gameApi:Event("ConstructHiveCellFromEgg", tonumber(string.sub(v140.Col, 2)), tonumber(string.sub(v140.Row, 2)), "Treat", math.ceil(v140.Needed / 10), false)
+								local left, fed, honeycomb, discovered, uses = gameApi:Event("ConstructHiveCellFromEgg", tonumber(string.sub(bee.Col, 2)), tonumber(string.sub(bee.Row, 2)), "Treat", treats, false)
 
-								if not v141 then
+								if not fed then
 									logger.warn("Failed to feed bee")
+									questData.leveltime = os.clock() + 60
 									task.wait(1)
 								else
-									gameApi:CacheSet({ "Eggs", "Treat" }, ConstructHiveCellFromEgg)
-									gameApi:CacheSet("Honeycomb", v142)
-									gameApi:CacheSet("DiscoveredBees", v143)
-									gameApi:CacheSet({ "Totals", "EggUses" }, v144)
+									gameApi:CacheSet({ "Eggs", "Treat" }, left)
+									gameApi:CacheSet("Honeycomb", honeycomb)
+									gameApi:CacheSet("DiscoveredBees", discovered)
+									gameApi:CacheSet({ "Totals", "EggUses" }, uses)
 									task.wait(0.25)
 									error("return", 0)
 								end
@@ -73741,6 +74124,7 @@ do
 				end, "autofarm", "autoscorchingstar")
 
 				farmFolder.AddSlider("Maximum Scorching Score", nil, 0, 250, "autofarm", "scorchingscore", { Left = true })
+				farmFolder.Nest("Auto Scorching Star", "Maximum Scorching Score")
 				farmFolder.AddSwitch("Auto Line Up X-Flame", nil, "autofarm", "autoxflame")
 				farmFolder.AddSwitch("Auto Gummy Star", nil, "autofarm", "autogummystar")
 
@@ -73752,12 +74136,14 @@ do
 
 				farmFolder.AddSwitch("Keep Haste", nil, "autofarm", "keephaste", { Icon = "Haste", Tooltip = "Goes for Haste tokens first while there are\nfewer stacks than below, and before the\nHaste we have runs out" })
 				farmFolder.AddSlider("Haste Stacks To Keep", nil, 1, 12, "autofarm", "hastestacks", { Left = true })
+				farmFolder.Nest("Keep Haste", "Haste Stacks To Keep")
 
 				farmFolder.AddSwitch("Farm Bubbles", nil, "autofarm", "farmbubbles")
 				farmFolder.AddSwitch("Farm Coconuts", nil, "autofarm", "farmcoconuts", { Icon = "Coconut" })
 				farmFolder.AddSwitch("Farm Combo Coconuts", nil, "autofarm", "farmcombococonuts", { Icon = "Coconut", Tooltip = "Maximum Combo 0 = No Limit" })
 				farmFolder.AddSlider("Maximum Combo Amount", nil, 0, 20, "autofarm", "comboamount", { Left = true })
 				farmFolder.AddSwitch("Change Field During Combo (Alt)", nil, "autofarm", "combofield")
+				farmFolder.Nest("Farm Combo Coconuts", "Maximum Combo Amount", "Change Field During Combo (Alt)")
 
 				farmFolder.AddSwitch("Farm Duped Tokens", function(n)
 					watchDupedTokens(n)
@@ -73768,6 +74154,7 @@ do
 				end, "autofarm", "farmsmiley", { Icon = "5877939956" })
 
 				farmFolder.AddSlider("Smiley Token Wait Duration (secs)", nil, 0, 8, "autofarm", "smileytime", { Left = true })
+				farmFolder.Nest({ "Farm Digital Smiley Tokens", state.questUses("dupedtokens") }, "Smiley Token Wait Duration (secs)")
 
 				farmFolder.AddSwitch("Farm Fires", function(n)
 					watchFlames(n)
@@ -73837,6 +74224,9 @@ which bees and get all 3 targets if
 				})
 
 				farmFolder.AddSlider("Minimum Time Left To Farm Precise (secs)", nil, 0, 60, "autofarm", "precisemin", { Left = true })
+				farmFolder.Nest({ "Farm Precise Mark", function()
+					return cfg.combat.snail and cfg.combat.snailmark ~= false
+				end }, "Minimum Time Left To Farm Precise (secs)")
 
 				farmFolder.AddSwitch("Farm Puppy Ball", function(n)
 					if n and not connections:Get("puppyball") then
@@ -73872,6 +74262,7 @@ which bees and get all 3 targets if
 				farmFolder.AddSwitch("Ignore Honey Tokens", nil, "autofarm", "ignorehoneytokens", { Icon = "Honey" })
 				farmFolder.AddSwitch("Farm Near Position", nil, "autofarm", "farmposenabled")
 				farmFolder.AddDropdown("Field Position", { "Left", "Right", "Center" }, nil, nil, "autofarm", "farmposition")
+				farmFolder.Nest("Farm Near Position", "Field Position")
 
 				local buffIconIds = {
 					["Blue Boost"] = "1442863423",
@@ -73999,8 +74390,15 @@ which bees and get all 3 targets if
 
 				convertFolder.AddSwitch("Use Enzymes For Converting Balloon", nil, "convert", "useEnzymesBalloon", { Icon = "Enzymes" })
 				convertFolder.AddSwitch("Reset When Converting", nil, "convert", "resetWhenConverting")
+				convertFolder.Nest({ "Convert Honey", "Convert Hive Balloon" }, "Convert Honey At")
+				convertFolder.Nest("Convert Hive Balloon", "Convert Balloon At (blessing minutes)")
+				convertFolder.Nest("Wait Before Converting", "Time To Wait (seconds)")
+				convertFolder.Nest("Stand In Precise Crosshair", "Stand In Precise Crosshair At")
+				convertFolder.Nest("Use Coconut To Convert", "Use Coconut At Percentage")
+				convertFolder.Nest("Use Snowflake To Convert", "Use Snowflake At Percentage")
 				guidingStarFolder.AddSwitch("Auto Guiding Star", nil, "autofarm", "autoguidingstar")
 				guidingStarFolder.AddDropdown("Allowed Fields", availableFields, true, nil, "autofarm", "guidingfieldblacklist", { Field = true, Multiple = true, Blacklist = true })
+				guidingStarFolder.Nest("Auto Guiding Star", "Allowed Fields")
 
 				controls["Farm Sprouts"] = sproutFolder.AddSwitch("Farm Sprouts", function(n)
 					if n and not connections:Get("sprouts") then
@@ -74034,6 +74432,8 @@ which bees and get all 3 targets if
 				sproutFolder.AddDropdown("Priority Items", state.sproutItems(), nil, nil, "sprouts", "items", { Multiple = true, Width = 250, Images = true })
 				sproutFolder.AddSwitch("Plant During Day Only", nil, "sprouts", "plantday")
 				sproutFolder.AddSwitch("Plant During Night Only", nil, "sprouts", "plantnight")
+				sproutFolder.Nest("Farm Sprouts", "Allowed Fields", "Sprout Rarity", "Collect Tokens", "Priority Items")
+				sproutFolder.Nest("Auto Plant Sprouts", "Plant During Day Only", "Plant During Night Only")
 
 				sproutFolder.AddTextBox("Amount To Plant", function(n)
 					local G = tonumber(n)
@@ -74090,6 +74490,7 @@ which bees and get all 3 targets if
 			end, "face", "fires")
 
 			faceFolder.AddSwitch("Refresh Flames", nil, "face", "refresh", { FaceFires = true })
+			faceFolder.Nest("Face Fires", "Refresh Flames")
 			controls["Farm With Shift Lock"] = faceFolder.AddSwitch("Farm With Shift Lock", nil, "face", "shiftlock")
 			controls["Face Method"] = faceFolder.AddDropdown("Face Method", { "Shift Lock", "BodyGyro" }, nil, nil, "face", "method")
 			faceFolder.AddDropdown("Shift Lock Direction", { "North", "East", "South", "West" }, nil, nil, "face", "sldirection")
@@ -74126,6 +74527,7 @@ which bees and get all 3 targets if
 			Puffshrooms.AddDropdown("Minimum Rarity", { "Common", "Rare", "Epic", "Legendary", "Mythic" }, nil, nil, "puffshrooms", "rarity")
 			Puffshrooms.AddDropdown("Allowed Fields", availableFields, true, nil, "puffshrooms", "blacklistedfields", { Field = true, Multiple = true, Blacklist = true })
 			Puffshrooms.AddDropdown("Priority Fields", availableFields, true, nil, "puffshrooms", "priorityfields", { Field = true, Multiple = true })
+			Puffshrooms.Nest({ "Farm Puffshrooms", state.questUses("puffshrooms") }, "High Level Priority", "Maintain 100x Blessing", "Minimum Level", "Maximum Level", "Minimum Time (seconds)", "Priority", "Minimum Rarity", "Allowed Fields", "Priority Fields")
 			followFolder.AddLabel("This will not work if hide other players is enabled")
 			followFolder.AddDropdown("Follow Player", "Players", nil, nil, "misc", "follow", { Start = "None" })
 			followFolder.AddDropdown("Allowed Fields", availableFields, true, nil, "misc", "followfieldblacklist", { Field = true, Multiple = true, Blacklist = true })
@@ -74133,6 +74535,7 @@ which bees and get all 3 targets if
 			Badges.AddSwitch("Auto Claim Badges", nil, "autofarm", "badgesclaim")
 			Badges.AddDropdown("Allowed Badges", availableFields, true, nil, "autofarm", "badgebl", { Field = true, Multiple = true, Blacklist = true })
 			Badges.AddDropdown("Priority", { "Highest Level", "Lowest Level", "Lowest Pollen Needed" }, nil, nil, "autofarm", "badgep")
+			Badges.Nest("Farm Badges", "Allowed Badges", "Priority")
 
 			do
 				local combat = controls.combat
@@ -74161,6 +74564,8 @@ which bees and get all 3 targets if
 					"Stump Snail",
 					"Tunnel Bear",
 				}, nil, nil, "combat", "dmwhitelist", { Multiple = true })
+
+				Combat.Nest("Auto Demon Mask", "Demon Mask Whitelist")
 
 				Combat.AddSwitch("Auto Stingers", nil, "combat", "stingers", { Icon = "Stinger" })
 
@@ -74211,6 +74616,7 @@ which bees and get all 3 targets if
 				Bosses.AddSwitch("Wait For Baby Love", nil, "combat", "babylove")
 				Bosses.AddSwitch("Auto Kill Tunnel Bear", nil, "combat", "killtunnelbear")
 				Bosses.AddSwitch("Use Glider For Tunnel Bear", nil, "combat", "tunnelglide", { Tooltip = "Jumps and opens the Glider again and again to\nrun faster in the tunnel. Needs the Glider,\nthe Parachute is slower than walking" })
+				Bosses.Nest("Auto Kill Tunnel Bear", "Use Glider For Tunnel Bear")
 				Bosses.AddSwitch("Auto Kill King Beetle", nil, "combat", "killkingbeetle")
 				Bosses.AddSwitch("Auto King Beetle Amulet", nil, "amulet", "kb")
 				Bosses.AddSwitch("Auto Keep Old", nil, "amulet", "kb2")
@@ -74227,6 +74633,7 @@ which bees and get all 3 targets if
 				viciousFolder.AddSwitch("Gifted Vicious Only", nil, "combat", "giftedvicious")
 				viciousFolder.AddSlider("Min Level", nil, 1, 12, "combat", "viciousmin", { Left = true })
 				viciousFolder.AddSlider("Max Level", nil, 1, 12, "combat", "viciousmax", { Left = true })
+				viciousFolder.Nest("Auto Kill Vicious Bee", "Gifted Vicious Only", "Min Level", "Max Level")
 
 				windyFolder.AddSwitch("Auto Kill Windy Bee", function(n)
 					watchNpcBees(n)
@@ -74240,6 +74647,7 @@ which bees and get all 3 targets if
 				controls["Auto Donate Cloud Vials"] = windyFolder.AddSwitch("Auto Donate Cloud Vials", nil, "combat", "donatevials", { Icon = "Cloud Vial", Tooltip = "Auto toys also needs to be enabled" })
 				windyFolder.AddSlider("Min Level", nil, 1, 25, "combat", "windymin", { Left = true })
 				windyFolder.AddSlider("Max Level", nil, 1, 25, "combat", "windymax", { Left = true })
+				windyFolder.Nest("Auto Kill Windy Bee", "Min Level", "Max Level")
 				controls["Auto Coconut Crab"] = crabFolder.AddSwitch("Auto Kill Coconut Crab", nil, "combat", "killcrab")
 				crabFolder.AddSwitch("Auto Oil", nil, "combat", "craboil", { Icon = "Oil" })
 				mondoFolder.AddSwitch("Auto Kill Mondo Chick", nil, "combat", "killmondochick")
@@ -74247,6 +74655,8 @@ which bees and get all 3 targets if
 				mondoFolder.AddSlider("Time To Kill Mondo Chick At (minutes)", nil, 1, 15, "combat", "mondochicktime", { Left = true })
 				mondoFolder.AddSwitch("Prepare To Kill Mondo Chick", nil, "combat", "mondoprep")
 				mondoFolder.AddSlider("Time Before Spawning (seconds)", nil, 1, 60, "combat", "mondopreptime", { Left = true })
+				mondoFolder.Nest("Auto Kill Mondo Chick", "Time To Kill Mondo Chick At (minutes)", "Prepare To Kill Mondo Chick")
+				mondoFolder.Nest("Prepare To Kill Mondo Chick", "Time Before Spawning (seconds)")
 				antFolder.AddLabel("Fire cannot be dodged if hide flowers is enabled")
 				antFolder.AddSwitch("Auto Ant Challenge", nil, "ant", "enabled")
 				antFolder.AddSwitch("Auto Buy Ant Pass", nil, "ant", "antpass")
@@ -74256,6 +74666,7 @@ which bees and get all 3 targets if
 				commandoFolder.AddSwitch("Auto Kill Commando Chick", nil, "combat", "killcommando", { Tooltip = "Climbs the jump course to the hideout.\nThe vines at the entrance have to be cut" })
 				commandoFolder.AddSwitch("Respawn When Shell", nil, "combat", "commandoshell")
 				commandoFolder.AddSwitch("Help Alt", nil, "combat", "commandohelp")
+				commandoFolder.Nest({ "Auto Kill Commando Chick", "Help Alt" }, "Respawn When Shell")
 
 				do
 					local stickFolder = combat.AddFolder("Stick Bug Challenge", true)
@@ -74266,6 +74677,7 @@ which bees and get all 3 targets if
 					})
 					stickFolder.AddSwitch("Destroy Totems", nil, "stickbug", "totem")
 					stickFolder.AddSwitch("Collect Loot", nil, "stickbug", "loot")
+					stickFolder.Nest("Auto Stick Bug", "Move In Circle", "Destroy Totems", "Collect Loot")
 					stickFolder.AddSwitch("Auto Spawn", nil, "stickbug", "spawn")
 					stickFolder.AddSwitch("Use Tickets", nil, "stickbug", "tickets", { Icon = "Ticket" })
 					stickFolder.AddSwitch("Maintain Nymph Blessing", nil, "stickbug", "maintain")
@@ -74328,6 +74740,8 @@ which bees and get all 3 targets if
 						"Party Mechsquito",
 						"Party Mega Mechsquito",
 					}, nil, nil, "beesmas", "partymobsbl2", { Multiple = true, Blacklist = true })
+
+					Beesmas.Nest("Auto Robo Party", "Mobs To Kill")
 				end
 			end
 
@@ -74361,6 +74775,7 @@ which bees and get all 3 targets if
 				end
 
 				Quests.AddDropdown("Auto Claim Quests", questNpcs, nil, nil, "autoquest", "claim2", { Multiple = true })
+				Quests.Nest("Auto Quest", "Auto Claim Quests")
 				Quests.Toggle(true)
 				controls.bestbluefield = questSettingsFolder.AddDropdown("Best Blue Field", state.bluefields, true, nil, "autoquest", "bestbluefield", { Field = true, Width = 250 })
 				controls.bestredfield = questSettingsFolder.AddDropdown("Best Red Field", state.redfields, true, nil, "autoquest", "bestredfield", { Field = true, Width = 250 })
@@ -74413,6 +74828,8 @@ which bees and get all 3 targets if
 					"The Planter Of Plenty",
 				}, nil, nil, "autoquest", "allowedplanters", { Planter = true, Multiple = true, Width = 250 })
 
+				questSettingsFolder.Nest("Plant Planters", "Allowed Planters")
+
 				questSettingsFolder.Toggle(true, true)
 
 				if state.beesmas then
@@ -74453,7 +74870,9 @@ which bees and get all 3 targets if
 				repeatQuestFolder.Toggle(true, true)
 				feedFolder.AddSwitch("Feed Bees", nil, "autoquest", "feedbees")
 				feedFolder.AddSwitch("Level Up Bees", nil, "autoquest", "levelbees")
-				feedFolder.AddSwitch("Purchase Treats To Level Up", nil, "autoquest", "treats", { Icon = "Treat" })
+				feedFolder.AddSwitch("Purchase Treats To Level Up", nil, "autoquest", "treats", { Icon = "Treat", Child = true, Tooltip = "Buys the Treats that Level Up Bees is missing at the\nTreat Shop. They cost up to 10,000 honey each" })
+				feedFolder.AddSlider("Maximum Honey To Spend (%)", nil, 1, 100, "autoquest", "treatshoney", { Left = true })
+				feedFolder.Nest("Purchase Treats To Level Up", "Maximum Honey To Spend (%)")
 				feedFolder.AddSwitch("Use Royal Jelly", nil, "autoquest", "rj", { Icon = "Royal Jelly" })
 
 				feedFolder.AddDropdown("Allowed Bees To RJ", {
@@ -74586,6 +75005,8 @@ which bees and get all 3 targets if
 					planterFolder.AddSlider("Harvest At", nil, 1, 100, planterConfig, "harvestat", { Left = true })
 					planterFolder.AddSwitch("Harvest After Time", nil, planterConfig, "harvestaftertime")
 					planterFolder.AddSlider("Time To Harvest (hours)", nil, 1, 16, planterConfig, "timetoharvest", { Left = true })
+					planterFolder.Nest("Harvest At Percentage", "Harvest At")
+					planterFolder.Nest("Harvest After Time", "Time To Harvest (hours)")
 				end
 
 				Nectar = planters.AddFolder("Nectar")
@@ -74638,6 +75059,8 @@ which bees and get all 3 targets if
 				Nectar.AddSlider("Harvest At", nil, 1, 100, nectar, "harvestat", { Left = true })
 				Nectar.AddSwitch("Harvest After Time", nil, nectar, "harvestaftertime")
 				Nectar.AddSlider("Time To Harvest (hours)", nil, 1, 6, nectar, "timetoharvest", { Left = true })
+				Nectar.Nest("Harvest At Percentage", "Harvest At")
+				Nectar.Nest("Harvest After Time", "Time To Harvest (hours)")
 
 				for _, nectarName in ipairs({ "Comforting", "Motivating", "Satisfying", "Refreshing", "Invigorating" }) do
 					if type(nectar[string.lower(nectarName)]) ~= "boolean" then
@@ -74661,6 +75084,8 @@ which bees and get all 3 targets if
 							Preset.Set("Custom")
 						end
 					end, 1, 24, nectar, string.lower(nectarName) .. "min2", { Left = true })
+
+					Nectar.Nest("Farm " .. nectarName .. " Nectar", "Priority", "Minimum (hours)")
 				end
 
 				presetReady = true
@@ -74686,6 +75111,8 @@ which bees and get all 3 targets if
 					cycleFolder.AddSlider("Harvest At", nil, 1, 100, cycleConfig, "harvestat", { Left = true })
 					cycleFolder.AddSwitch("Harvest After Time", nil, cycleConfig, "harvestaftertime")
 					cycleFolder.AddSlider("Time To Harvest (hours)", nil, 1, 6, cycleConfig, "timetoharvest", { Left = true })
+					cycleFolder.Nest("Harvest At Percentage", "Harvest At")
+					cycleFolder.Nest("Harvest After Time", "Time To Harvest (hours)")
 					cycleFolder.AddSwitch("Don't Harvest Smoking", nil, cycleConfig, "ignoresmoking")
 
 					for i2 = 1, 3 do
@@ -74728,6 +75155,10 @@ which bees and get all 3 targets if
 					"Hydroponic Planter",
 					"Petal Planter",
 				}, nil, nil, rewards, "causticwaxp", { Planter = true, Multiple = true })
+
+				monthlyFolder.Nest("Auto Monthly Rewards", "Farm Super Smoothie", "Farm Swirled Wax", "Farm Caustic Wax")
+				monthlyFolder.Nest("Farm Swirled Wax", "Swirled Wax Planters")
+				monthlyFolder.Nest("Farm Caustic Wax", "Caustic Wax Planters")
 
 				monthlyFolder.AddButton("Print Timers", function()
 					local printedAny = nil
@@ -74888,6 +75319,7 @@ which bees and get all 3 targets if
 
 					controls["Auto Gummy Beacon"] = beesmas.AddSwitch("Auto Activate", nil, "beesmas", "gummybeacon2")
 					beesmas.AddDropdown("Allowed Fields", availableFields, true, nil, "beesmas", "gummybeacon3", { Field = true, Multiple = true, Blacklist = true })
+					beesmas.Nest("Auto Gummy Beacon", "Auto Activate", "Allowed Fields")
 				end
 
 				for _, miscToy in ipairs({
@@ -74921,6 +75353,7 @@ which bees and get all 3 targets if
 
 				Boosters.AddSlider("Minimum Field Boost To Farm", nil, 1, 4, "boosters", "min", { Left = true })
 				Boosters.AddSlider("Wanted Field Boost", nil, 1, 4, "boosters", "wanted", { Left = true })
+				Boosters.Nest("Auto Boosters", "Require Field Booster", "Allowed Fields", "Minimum Field Boost To Farm", "Wanted Field Boost")
 				Dispensers.AddSwitch("Auto Blueberry Dispenser", nil, "dispensers", "blueberry", { Icon = "Blueberry", Group = true })
 				Dispensers.AddSwitch("Auto Honey Dispenser", nil, "dispensers", "honey", { Icon = "Honey", Group = true })
 				Dispensers.AddSwitch("Auto Strawberry Dispenser", nil, "dispensers", "strawberry", { Icon = "Strawberry", Group = true })
@@ -74965,6 +75398,7 @@ which bees and get all 3 targets if
 				controls["Auto Wind Shrine"] = windShrineFolder.AddSwitch("Auto Wind Shrine", nil, "toys", "windshrine")
 				windShrineFolder.AddSwitch("Farm Winds", nil, "toys", "farmwinds")
 				windShrineFolder.AddDropdown("Allowed Fields", availableFields, true, nil, "toys", "windsblacklist", { Field = true, Multiple = true, Blacklist = true })
+				windShrineFolder.Nest("Farm Winds", "Allowed Fields")
 
 				windShrineFolder.AddTextBox("Item Name", function(n)
 					cfg.toys.shrineitem = n
@@ -75990,11 +76424,11 @@ which bees and get all 3 targets if
 							logger.log("Hive Combos: claimed", count, "rewards")
 							ui.Notify("Hive Combos", "Claimed " .. count .. (count == 1 and " reward" or " rewards"))
 						elseif byHand and left < 0 then
-							ui.Notify("Hive Combos", "The Hive Combos page did not open, press\nCopy Claim Info and send it")
+							ui.Notify("Hive Combos", "The Hive Combos page did not open, press\nCopy Claim Info in the Debug tab and send it")
 						elseif byHand and left > 0 then
-							ui.Notify("Hive Combos", "Could not claim " .. left .. (left == 1 and " reward" or " rewards") .. ", press\nCopy Claim Info and send it")
+							ui.Notify("Hive Combos", "Could not claim " .. left .. (left == 1 and " reward" or " rewards") .. ", press\nCopy Claim Info in the Debug tab and send it")
 						elseif byHand then
-							ui.Notify("Hive Combos", "Nothing to claim was found. If there is something,\npress Copy Claim Info and send it")
+							ui.Notify("Hive Combos", "Nothing to claim was found. If there is something,\npress Copy Claim Info in the Debug tab and send it")
 						end
 					end)
 
@@ -76007,7 +76441,7 @@ which bees and get all 3 targets if
 						claimedNames = claimedNames or {}
 
 						if byHand then
-							ui.Notify("Hive Combos", "Could not claim, press Copy Claim Info and send it")
+							ui.Notify("Hive Combos", "Could not claim, press Copy Claim Info\nin the Debug tab and send it")
 						end
 					end
 				end
@@ -76052,37 +76486,26 @@ which bees and get all 3 targets if
 					task.spawn(claim, true)
 				end, 86)
 
-				comboFolder.AddButton("Copy Claim Info", function()
-					task.spawn(function()
-						-- looks at the page now, whatever was seen before
-						claim(true)
-						local text = "Version " .. tostring(thisCopy.name) .. "\nBadge: " .. tostring(lastProgress) .. "\n" .. table.concat(claimReport, "\n")
+				state.copyInfo["Claim Info"] = function()
+					-- looks at the page now, whatever was seen before
+					claim(true)
+					local text = "Badge: " .. tostring(lastProgress) .. "\n" .. table.concat(claimReport, "\n")
 
-						for _, object in ipairs(ReplicatedStorage:GetDescendants()) do
-							if string.find(string.lower(object.Name), "hive ?combo") then
-								text ..= "\n" .. object.ClassName .. " " .. object:GetFullName()
-							end
+					for _, object in ipairs(ReplicatedStorage:GetDescendants()) do
+						if string.find(string.lower(object.Name), "hive ?combo") then
+							text ..= "\n" .. object.ClassName .. " " .. object:GetFullName()
 						end
+					end
 
-						for key, value in pairs(gameApi:Cache() or {}) do
-							if string.find(string.lower(tostring(key)), "combo") then
-								local ok, json = pcall(HttpService.JSONEncode, HttpService, value)
-								text ..= "\ndata " .. tostring(key) .. " " .. string.sub(ok and json or tostring(value), 1, 600)
-							end
+					for key, value in pairs(gameApi:Cache() or {}) do
+						if string.find(string.lower(tostring(key)), "combo") then
+							local ok, json = pcall(HttpService.JSONEncode, HttpService, value)
+							text ..= "\ndata " .. tostring(key) .. " " .. string.sub(ok and json or tostring(value), 1, 600)
 						end
+					end
 
-						local copy = setclipboard or toclipboard
-
-						if copy and pcall(copy, text) then
-							ui.Notify("Hive Combos", "Copied, paste it wherever you want to send it")
-						elseif pcall(writefile, "atlas/claim-info.txt", text) then
-							ui.Notify("Hive Combos", "Saved as atlas/claim-info.txt")
-						else
-							logger.log(text)
-							ui.Notify("Hive Combos", "Your executor can't copy, see the console")
-						end
-					end)
-				end, 120)
+					return text
+				end
 
 				comboFolder.Toggle(true, true)
 			end
@@ -76339,25 +76762,15 @@ which bees and get all 3 targets if
 					end)
 				end
 
-				rbcFolder.AddButton("Copy RBC Info", function()
+				state.copyInfo["RBC Info"] = function()
 					local text = state.rbcInfo and state.rbcInfo()
-					local copy = setclipboard or toclipboard
+					return text, not text and "Nothing yet. Let Auto RBC choose bees first" or nil
+				end
 
-					if not text then
-						ui.Notify("RBC Info", "Nothing yet. Let Auto RBC choose bees first")
-						return
-					end
-
-					text = "Version " .. tostring(thisCopy.name) .. "\n" .. text
-
-					if copy and pcall(copy, text) then
-						ui.Notify("RBC Info", "Copied, paste it wherever you want to send it")
-					elseif pcall(writefile, "atlas/rbc-info.txt", text) then
-						ui.Notify("RBC Info", "Saved as atlas/rbc-info.txt")
-					else
-						ui.Notify("RBC Info", "Your executor can't copy or save text")
-					end
-				end, 120)
+				rbcFolder.Nest({ "Quit After Round", "Disable RBC After Round" }, "Maximum Round")
+				rbcFolder.Nest("Maintain 10x Precision", "Minimum Round")
+				rbcFolder.Nest("Reroll Bees For Digital", "Maximum Rerolls")
+				rbcFolder.Nest("Finish Hive Combos", "Combos To Finish")
 
 				rbcFolder.AddSwitch("Kill Gold Cogmowers", nil, "rbc", "goldcogmowers")
 				rbcFolder.AddSwitch("Show Gold Cogmower Field", nil, "rbc", "showgoldfield", {
@@ -76451,6 +76864,7 @@ which bees and get all 3 targets if
 				do
 					local goldFieldLabel = rbcFolder.AddLabel("Gold Cogmower: -")
 					local cogFieldLabel = rbcFolder.AddLabel("Cogmower: -")
+					rbcFolder.Nest("Show Gold Cogmower Field", goldFieldLabel, cogFieldLabel)
 
 					task.spawn(function()
 						while task.wait(1) do
@@ -76913,6 +77327,7 @@ more accurate dodging]],
 
 					roundInfoLabel = rbcRoundBeeFolder.AddLabel("")
 					roundSummaryLabel = rbcRoundBeeFolder.AddLabel("")
+					rbcRoundBeeFolder.Nest("Use Round Bee Priority", "Edit Round", "Copy To Next Round", "Apply To All Rounds", "Clear Round", "Refresh Hive Bees", roundInfoLabel, roundSummaryLabel, table.unpack(choiceNames, 1, MAX_CHOICES))
 					roundCurrentLabel = rbcRoundBeeFolder.AddLabel("Current round: -")
 					roundFieldLabel = rbcRoundBeeFolder.AddLabel("Current field: -")
 
@@ -76926,6 +77341,8 @@ more accurate dodging]],
 						for r = 1, 25 do
 							roundFieldRows[r] = rbcFieldLogFolder.AddLabel("Round " .. r .. ": -")
 						end
+
+						rbcFieldLogFolder.Nest("Enable Field By Round", table.unpack(roundFieldRows, 1, 25))
 					end
 
 					refreshHiveBees()
@@ -76946,6 +77363,7 @@ more accurate dodging]],
 					})
 					rbcRejoinFolder.AddSlider("Rejoin After Rounds", nil, 1, 25, "rbc", "rejoinrounds", { Left = true })
 					rbcRejoinFolder.AddSwitch("Rejoin Same Server", nil, "rbc", "rejoinsameserver")
+					rbcRejoinFolder.Nest("Rejoin Every N Rounds", "Rejoin After Rounds", "Rejoin Same Server")
 					rbcRejoinFolder.AddTextBox("Raw script link to auto-run again", function(text)
 						cfg.rbc.rejoinurl = text or ""
 						saveConfig()
@@ -77028,6 +77446,8 @@ more accurate dodging]],
 					rbcGooFolder.AddDropdown(hiveName .. " Hive Goo Field", state[string.lower(hiveName) .. "fields"], true, nil, cfg.rbc.goofields, hiveName, { Field = true, Width = 250 })
 				end
 
+				rbcGooFolder.Nest("Custom Goo Fields", "Red Hive Goo Field", "Blue Hive Goo Field", "White Hive Goo Field")
+
 				rbcQuestFolder.AddSwitch("Auto Homepage", nil, "rbc", "homepage")
 				rbcQuestFolder.AddSlider("Minimum Level", nil, 1, 10, "rbc", "homepagemin", { Left = true })
 				rbcQuestFolder.AddSwitch("Choose Highest Cog Quest", nil, "rbc", "highestcog")
@@ -77035,6 +77455,9 @@ more accurate dodging]],
 				rbcQuestFolder.AddSlider("Maximum Round For Cog Quest", nil, 1, 15, "rbc", "highestcogmax", { Left = true })
 				rbcQuestFolder.AddSwitch("Reroll If Hive Color Not Met", nil, "rbc", "rerollquests")
 				rbcQuestFolder.AddSlider("Minimum Round For Reroll", nil, 4, 25, "rbc", "rerollmin", { Left = true })
+				rbcQuestFolder.Nest("Auto Homepage", "Minimum Level")
+				rbcQuestFolder.Nest("Choose Highest Cog Quest", "Allow Convert For Cogs", "Maximum Round For Cog Quest")
+				rbcQuestFolder.Nest("Reroll If Hive Color Not Met", "Minimum Round For Reroll")
 				rbcQuestFolder.Toggle(true, true)
 				rbcUpgradeFolder.AddSwitch("Buy Cog Upgrades", nil, "rbc", "cogupgrades", {
 					Tooltip = "Upgrades that give Cogs every round.\nMonetize only while a Hive Combo works\nand there is time for it to pay back",
@@ -77122,6 +77545,9 @@ more accurate dodging]],
 					"Wifi",
 				}, 135, "RBC Upgrades")
 
+				rbcUpgradeFolder.Nest({ "Buy Cog Upgrades", "Auto Buy Upgrades" }, "Reroll After Buying")
+				rbcUpgradeFolder.Nest("Reroll After Buying", "Maximum Rerolls")
+				rbcUpgradeFolder.Nest("Auto Buy Upgrades", "Configure Upgrades")
 				rbcUpgradeFolder.Toggle(true, true)
 				controls["Auto RBC Mask"] = rbcEquipmentFolder.AddSwitch("Auto Equip Mask", nil, "rbc", "mask")
 				rbcEquipmentFolder.AddSlider("Minimum Round", nil, 1, 25, "rbc", "maskround", { Left = true })
@@ -77139,11 +77565,13 @@ more accurate dodging]],
 				rbcEquipmentFolder.AddDropdown("Best Blue Mask", maskNames, nil, nil, "rbc", "bluemask", { Width = 250 })
 				rbcEquipmentFolder.AddDropdown("Best Red Mask", maskNames, nil, nil, "rbc", "redmask", { Width = 250 })
 				rbcEquipmentFolder.AddDropdown("Best White Mask", maskNames, nil, nil, "rbc", "whitemask", { Width = 250 })
+				rbcEquipmentFolder.Nest("Auto Equip Mask", "Minimum Round", "Best Blue Mask", "Best Red Mask", "Best White Mask")
 				controls["Auto RBC Tool"] = rbcEquipmentFolder.AddSwitch("Auto Equip Tool", nil, "rbc", "tool")
 				rbcEquipmentFolder.AddSlider("Minimum Round", nil, 1, 25, "rbc", "toolround", { Left = true })
 				rbcEquipmentFolder.AddDropdown("Best Blue Tool", toolNames, nil, nil, "rbc", "bluetool", { Width = 250 })
 				rbcEquipmentFolder.AddDropdown("Best Red Tool", toolNames, nil, nil, "rbc", "redtool", { Width = 250 })
 				rbcEquipmentFolder.AddDropdown("Best White Tool", toolNames, nil, nil, "rbc", "whitetool", { Width = 250 })
+				rbcEquipmentFolder.Nest("Auto Equip Tool", "Minimum Round", "Best Blue Tool", "Best Red Tool", "Best White Tool")
 				rbcEquipmentFolder.Toggle(true, true)
 				rbcAmuletFolder.AddSwitch("Auto Cog Amulet", nil, "amulet", "rbc")
 				rbcAmuletFolder.AddSwitch("Auto Keep Old", nil, "amulet", "rbc2")
@@ -77342,7 +77770,9 @@ more accurate dodging]],
 
 				webhookFolder.AddSwitch("Send Digital Bee Drives", nil, "webhook", "drives")
 				webhookFolder.AddSwitch("Send Dapper Bear Shop", nil, "webhook", "dappershop")
-				webhookFolder.AddSwitch("Send Disconnect", nil, "webhook", "disconnect")
+				webhookFolder.AddSwitch("Send Disconnect", nil, "webhook", "senddisconnect", {
+					Tooltip = "Sends why you were disconnected, with a picture of the window",
+				})
 
 				webhookFolder.AddButton("Test Disconnect", function()
 					if webhook2.url == "" then
@@ -77365,6 +77795,8 @@ more accurate dodging]],
 					webhook2.disconnectid = n
 					saveConfig()
 				end, webhook2.disconnectid, true)
+
+				webhookFolder.Nest("Send Disconnect", "Test Disconnect", "Disconnect Ping ID")
 
 				webhookFolder.Toggle(true, true)
 
@@ -77442,6 +77874,10 @@ more accurate dodging]],
 
 				do
 					local Appearance = config.AddFolder("Appearance")
+					Appearance.AddSwitch("Compact Menu", function()
+						state.nestMenu()
+					end, "vars", "compactmenu", { Tooltip = "Hides settings while the switch that they belong\nto is off. +3 next to a switch means that it has\n3 more settings. Search finds them, too" })
+
 					Appearance.AddLabel("UI color (RGB) - saves to this config")
 
 					local function colorChanged()
@@ -77503,8 +77939,6 @@ more accurate dodging]],
 				Movement.AddSwitch("Use Jump Shortcuts", function(n)
 					setJumpPaths(n)
 				end, "vars", "jumpshortcuts")
-
-				Movement.AddButton("Copy Discord", ui.CopyDiscord, 96)
 
 				Movement.Toggle(true)
 				local config2 = state.config
@@ -77773,7 +78207,7 @@ more accurate dodging]],
 					ScreenGui.Button.Visible = n
 				end, "misc", "mobiletoggle")
 
-				Debug.AddSwitch("Show Atlas Console", function(n)
+				controls["Show Console"] = Debug.AddSwitch("Show KietMaximus Console", function(n)
 					logger.toggle(n)
 				end, "misc", "console")
 
@@ -77808,6 +78242,26 @@ Are you sure you want to enable it?]])
 				end)
 
 				Debug.Toggle(true)
+
+				do
+					-- what helps to find out why something does not work, all in one place
+					local copyFolder = debug_.AddFolder("Copy Info")
+					copyFolder.AddLabel("To send when something does not work")
+
+					for _, name in ipairs({ "Claim Info", "RBC Info" }) do
+						if state.copyInfo[name] then
+							copyFolder.AddButton("Copy " .. name, function()
+								local text, note = state.copyInfo[name]()
+
+								if text then
+									state.copyText(name, "Version " .. tostring(thisCopy.name) .. "\n" .. text, note)
+								else
+									ui.Notify(name, note)
+								end
+							end, 180)
+						end
+					end
+				end
 
 				antiLagFolder.AddSwitch("Hide Tokens", function(n)
 					if n then
@@ -78708,7 +79162,7 @@ startAtlas = function()
 	-- year, month, day, number of the update that day. Raise it with every update: when several copies
 	-- are started, the one with the highest number stays
 	-- edition: main and Maximus count on their own, so between these two the one that was started last stays
-	local thisCopy = { build = 26123012, edition = "main" }
+	local thisCopy = { build = 26123103, edition = "main" }
 
 	thisCopy.tell = function(message)
 		warn("Atlas: " .. message)
