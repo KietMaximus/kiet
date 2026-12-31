@@ -3722,8 +3722,8 @@ do
 		if iconImage ~= "" then
 			-- The button is just the image: click it to show/hide the window
 			ImageButton2.Image = iconImage
-			ImageButton2.Size = UDim2.new(0, 56, 0, 56)
-			ImageButton2.Position = UDim2.new(0.5, -28, 0, 12)
+			ImageButton2.Size = UDim2.new(0, 44, 0, 44)
+			ImageButton2.Position = UDim2.new(0.5, -22, 0, 12)
 		else
 			-- If the image can't be loaded, show text so the button isn't blank
 			local nameLabel = Instance.new("TextLabel")
@@ -79450,41 +79450,28 @@ more accurate dodging]],
 				local antiLagFolder = debug_.AddFolder("Anti Lag", true)
 
 				Debug.AddSwitch("Anonymous Mode", function(enabled)
-					if not state.hive then
+					if not state.hive or not enabled == not state.anonymous then
 						return
 					end
-					local text = state.hive.Display.Gui.Frame.OwnerName.Text
 
-					if not enabled or text == "Atlas" then
-						if not enabled and text == "Atlas" then
-							for _, child in ipairs(workspace.Honeycombs:GetChildren()) do
-								local value = child.Owner.Value
-								child.Display.Gui.Frame.OwnerName.Text = value and value.Name or ""
-							end
+					state.anonymous = enabled
 
-							for _, child in ipairs(workspace.HivePlatforms:GetChildren()) do
-								local Circle = child:FindFirstChild("Circle")
-								local value = child.PlayerRef.Value
+					local function shown(owner)
+						return enabled and "KietMaximus" or owner and owner.Name or ""
+					end
 
-								if Circle then
-									Circle.SurfaceGui.TextLabel.Text = value and value.Name or ""
-								end
-							end
-						end
-					else
-						for _, child in ipairs(workspace.Honeycombs:GetChildren()) do
-							child.Display.Gui.Frame.OwnerName.Text = "Atlas"
-						end
+					for _, child in ipairs(workspace.Honeycombs:GetChildren()) do
+						child.Display.Gui.Frame.OwnerName.Text = shown(child.Owner.Value)
+					end
 
-						for _, child in ipairs(workspace.HivePlatforms:GetChildren()) do
-							local Circle = child:FindFirstChild("Circle")
+					for _, child in ipairs(workspace.HivePlatforms:GetChildren()) do
+						local Circle = child:FindFirstChild("Circle")
 
-							if Circle then
-								Circle.SurfaceGui.TextLabel.Text = "Atlas"
-							end
+						if Circle then
+							Circle.SurfaceGui.TextLabel.Text = shown(child.PlayerRef.Value)
 						end
 					end
-				end, "misc", "anonymous", { Tooltip = "This hides names at hives (client side)" })
+				end, "misc", "anonymous", { Tooltip = "Shows KietMaximus instead of the names at\nthe hives. Only you see that" })
 
 				Debug.AddSwitch("Farm Multiple Fields", function(enabled)
 					if not enabled or controls["Field 2"].IsVisible() then
@@ -80465,7 +80452,7 @@ startAtlas = function()
 	-- year, month, day, number of the update that day. Raise it with every update: when several copies
 	-- are started, the one with the highest number stays
 	-- edition: main and Maximus count on their own, so between these two the one that was started last stays
-	local thisCopy = { build = 26123106, edition = "main" }
+	local thisCopy = { build = 26123111, edition = "main" }
 
 	thisCopy.tell = function(message)
 		warn("Atlas: " .. message)
