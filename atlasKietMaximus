@@ -48257,6 +48257,15 @@ do
 		end
 	end
 
+	-- for the loops: one error must not end the reports for good
+	discord.Report = function()
+		local ok, err = pcall(discord.SendHoney, discord)
+
+		if not ok and cfg then
+			logger.warn("Webhook:", err)
+		end
+	end
+
 	discord.SendHoney = function(v121, isTest)
 		if not cfg.webhook.enabled or cfg.webhook.url == "" or state.disconnect then
 			return
@@ -61477,6 +61486,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 									now5 = os.clock()
 
 									while os.clock() - now5 < 2 do
+										task.wait(0.1)
+
 										if minigameLayer.Visible then
 											for _, child in ipairs(minigameLayer:GetChildren()) do
 												GuiGrid = child:FindFirstChild("GuiGrid")
@@ -61894,6 +61905,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 										now5 = os.clock()
 
 										while os.clock() - now5 < 2 do
+											task.wait(0.1)
+
 											if minigameLayer.Visible then
 												for _, child in ipairs(minigameLayer:GetChildren()) do
 													GuiGrid = child:FindFirstChild("GuiGrid")
@@ -63440,6 +63453,15 @@ do
 		end
 	end
 
+	local function wantsMask()
+		return cfg.combat.demonmask and cfg.combat.dmwhitelist and cfg.combat.dmwhitelist["Stick Bug"]
+	end
+
+	-- one fight has several parts with other jobs in between: no other mask for those
+	state.keepsMask = function()
+		return cfg.stickbug.enabled and wantsMask() and findStickBug() ~= nil
+	end
+
 	-- score Stick Bug's dialog options to pick the button that starts the challenge
 	local function pickOption(buttons, wantTickets)
 		local best, bestScore = nil, 0
@@ -63590,6 +63612,14 @@ do
 		end
 
 		logger.log("Stick Bug Challenge: fighting in", field.Name)
+
+		local function takeMask()
+			if wantsMask() and not localPlayer.Character:FindFirstChild("Demon Mask") then
+				equipAccessory("Demon Mask")
+			end
+		end
+
+		takeMask()
 		local now = os.clock()
 
 		while cfg.stickbug.enabled and os.clock() - now < 240 do
@@ -63622,6 +63652,13 @@ do
 					input:handleShiftLock(true)
 				end
 
+				local stingers = cfg.combat.stingers and cfg.combat.wlstingers and cfg.combat.wlstingers["Stick Bug"]
+				local starsaw = cfg.combat.starsaw and cfg.combat.wlstarsaw and cfg.combat.wlstarsaw["Stick Bug"]
+
+				if stingers or starsaw then
+					useItems({ Skip = true, Stingers = stingers, Starsaw = starsaw })
+				end
+
 				if cfg.stickbug.circle then
 					-- Move In Circle: circle around the field so sticknymphs can't catch us
 					local zone = workspace.FlowerZones[field.Name]
@@ -63650,6 +63687,8 @@ do
 				end
 			elseif shouldConvert() then
 				convertHoney()
+				-- (it may have put on the Honey Mask)
+				takeMask()
 			end
 		end
 	end
@@ -64636,6 +64675,13 @@ do
 
 					if cfg.face.shiftlock then
 						input:handleShiftLock(true)
+					end
+
+					local stingers = cfg.combat.stingers and cfg.combat.wlstingers and cfg.combat.wlstingers["Stump Snail"]
+					local starsaw = cfg.combat.starsaw and cfg.combat.wlstarsaw and cfg.combat.wlstarsaw["Stump Snail"]
+
+					if stingers or starsaw then
+						useItems({ Skip = true, Stingers = stingers, Starsaw = starsaw })
 					end
 
 					fightOnFoot(snail)
@@ -71847,35 +71893,47 @@ do
 				if not (routeItem.Type ~= "Present" or not ((playerData.Eggs.Present or 0) > 0)) then
 					local ipairs_3 = ipairs
 					local data2 = type(routeItem.Data) == "table" and routeItem.Data or { routeItem.Data }
+					-- the names of the game carry the year in which a Beesmas began, it goes on into the next one
+					local today = os.date("!*t")
+					local season = tostring(today.month >= 6 and today.year or today.year - 1)
+					-- from when on somebody may be visited again
+					state.presentAgain = state.presentAgain or {}
+
+					local function isFrom(name, start)
+						return name == start .. "Xmas" .. season or name == start .. "Xmas" .. string.sub(season, 3)
+					end
 
 					for _, label in ipairs_3(data2) do
-						if (playerData.Eggs.Present or 0) > 0 and (label == "Brown Bear" or label == "Black Bear" or label == "Mother Bear" or not ((label ~= "Spirit Bear" or state.bees ~= 35) and (label ~= "Onett" or not (state.bees >= 30)) and not ((label == "Polar Bear" or label == "Honey Bee") and state.bees >= 15 or not ((label ~= "Dapper Bear" or not (not not (state.bees >= 10) and dapperShopOpen)) and (label ~= "Riley Bee" or not (not not (state.bees >= 15) and state.redhq)) and (label ~= "Bucko Bee" or not state.bluehq) and (label ~= "Science Bear" or not (state.bees >= 10)) and (label ~= "Panda Bear" or not (state.bees >= 5)))))) then
-							local alreadyDelivered = true
+						if (playerData.Eggs.Present or 0) > 0 and (label == "Brown Bear" or label == "Black Bear" or label == "Mother Bear" or not ((label ~= "Spirit Bear" or state.bees ~= 35) and (label ~= "Onett" or not (state.bees >= 30)) and not ((label == "Polar Bear" or label == "Honey Bee") and state.bees >= 15 or not ((label ~= "Dapper Bear" or not (not not (state.bees >= 10) and dapperShopOpen)) and (label ~= "Riley Bee" or not (not not (state.bees >= 15) and state.redhq)) and (label ~= "Robo Bear" or not (state.bees >= 15)) and (label ~= "Bucko Bee" or not state.bluehq) and (label ~= "Science Bear" or not (state.bees >= 10)) and (label ~= "Panda Bear" or not (state.bees >= 5)))))) then
+							local skip = false
 
 							if label == "Robo Bear" or label == "Bucko Bee" or label == "Riley Bee" then
+								-- these want their quest of this Beesmas to be done first
+								local short = string.gsub(label, " ", "")
+								local done = false
+
 								for _, completedQuest in ipairs(playerData.Quests and playerData.Quests.Completed or {}) do
-									if string.gsub(label, " ", "") .. "Xmas25" == completedQuest then
-										alreadyDelivered = nil
+									if isFrom(completedQuest, short) then
+										done = true
 										break
 									end
 								end
-							else
-								alreadyDelivered = nil
-							end
 
-							if not alreadyDelivered then
-								for _, playerFlag in ipairs(playerData.Flags or {}) do
-									if label .. "Xmas2025" == playerFlag then
-										alreadyDelivered = true
-										break
-									end
+								-- unknown to the game: it has another name this year, so we can only go there and see
+								if not done then
+									local known, quest = pcall(secureCall, gameApi.Quests.Get, nil, short .. "Xmas" .. string.sub(season, 3))
+									skip = known and quest ~= nil
 								end
 							end
 
-							-- an NPC whose dialog didn't open is retried after 5 minutes, so it can't block the route
-							state.presentFailed = state.presentFailed or {}
+							for _, playerFlag in ipairs(playerData.Flags or {}) do
+								if isFrom(playerFlag, label) then
+									skip = true
+									break
+								end
+							end
 
-							if alreadyDelivered or os.clock() - (state.presentFailed[label] or -math.huge) < 300 then
+							if skip or os.clock() < (state.presentAgain[label] or 0) then
 								continue
 							end
 							local dialog = gameGui.Dialog
@@ -71889,6 +71947,7 @@ do
 
 							logger.log("Auto Progression: Delivering Present to", label)
 							goTo(OnettWithStickers.Platform.Position, label)
+							local before = gameApi:Cache({ "Eggs", "Present" }) or 0
 							input:pressActivateButton(nil, true)
 							secureCall(gameApi.NPCs, localPlayer, OnettWithStickers)
 							local now = os.clock()
@@ -71899,11 +71958,22 @@ do
 
 							if not dialog.Visible then
 								logger.warn("Failed to open", label, "dialog")
-								state.presentFailed[label] = os.clock()
+								-- so it can't block the route
+								state.presentAgain[label] = os.clock() + 300
 								continue
 							end
 							skipDialog(dialog, true, true)
 							task.wait(7)
+							playerData = gameApi:CacheUpdate()
+
+							if (playerData.Eggs.Present or 0) < before then
+								-- nobody takes a second one
+								state.presentAgain[label] = math.huge
+							else
+								-- has one already, or had something else to say first
+								logger.log("Auto Progression:", label, "did not take a Present")
+								state.presentAgain[label] = os.clock() + (state.presentAgain[label] and 3600 or 300)
+							end
 						end
 					end
 
@@ -72536,7 +72606,7 @@ do
 			end
 
 			if not (not cfg.convert.autoHoneyMask and not cfg.combat.demonmask) then
-				if not localPlayer.Character:FindFirstChild(cfg.convert.defaultMask) then
+				if not localPlayer.Character:FindFirstChild(cfg.convert.defaultMask) and not state.keepsMask() then
 					equipAccessory(cfg.convert.defaultMask)
 				end
 			end
@@ -75196,6 +75266,11 @@ do
 	end)
 end
 
+local function refuse()
+	thisCopy.tell("Could not start: your player data looks wrong.\nRejoin the game and run the script again.")
+	ScreenGui:Destroy()
+end
+
 -- right after joining, parts of the game can still be missing: wait for them
 do
 	local started = os.clock()
@@ -75241,6 +75316,7 @@ do
 	local userId = playerStats.UserId
 	local loadTime = playerStats.LoadTime
 	if not userId or tonumber(tostring(userId)) ~= userId or not (not (userId <= 0) and not (not loadTime or tonumber(tostring(loadTime)) ~= loadTime or not (not (loadTime < 1.7e9) and not (loadTime > 2e9 or not (not isfunctionhooked(os.time) and not isfunctionhooked(os.date) and not isfunctionhooked(gameApi.ClientStatCache.Get)))))) then
+		refuse()
 		return
 	end
 
@@ -75370,8 +75446,8 @@ do
 						threads:Add("autodig", function()
 							while RunService.Heartbeat:Wait() do
 								if not state.stop and not state.stopdig then
-									secureCall(gameApi.LocalCollect)
-									task.wait(0.1)
+									-- (one error must not end it for good)
+									task.wait(pcall(secureCall, gameApi.LocalCollect) and 0.1 or 1)
 								end
 							end
 						end)
@@ -77280,7 +77356,7 @@ which bees and get all 3 targets if
 					end
 				end
 
-				UserInputService.InputChanged:Connect(function(input)
+				connections:Add("blenderdrag", UserInputService.InputChanged:Connect(function(input)
 					if not dragging then
 						return
 					end
@@ -77292,9 +77368,9 @@ which bees and get all 3 targets if
 					local offset = math.floor((input.Position.Y - dragging.startY) / (rowHeight + 3) + 0.5)
 					dragging.target = math.clamp(dragging.from + offset, 1, dragging.count)
 					highlight(dragging.target)
-				end)
+				end))
 
-				UserInputService.InputEnded:Connect(function(input)
+				connections:Add("blenderdrop", UserInputService.InputEnded:Connect(function(input)
 					if not dragging then
 						return
 					end
@@ -77318,7 +77394,7 @@ which bees and get all 3 targets if
 					end
 
 					highlight()
-				end)
+				end))
 
 				blenderFolder.AddHorizontalAlignment(4)
 				statusLabel = blenderFolder.AddLabel("")
@@ -78957,7 +79033,7 @@ more accurate dodging]],
 					else
 						threads:Add("webhook", function()
 							while true do
-								discord:SendHoney()
+								discord.Report()
 								task.wait(webhook2.interval * 60)
 							end
 						end)
@@ -78990,7 +79066,7 @@ more accurate dodging]],
 						if webhook2.enabled then
 							threads:Add("webhook", function()
 								while task.wait(intervalMinutes * 60) do
-									discord:SendHoney()
+									discord.Report()
 								end
 							end)
 						end
@@ -79031,57 +79107,56 @@ more accurate dodging]],
 						end
 					else
 						threads:Add("beequips", function()
-							local previousCache = gameApi:Cache()
+							-- the ones we had the last time. They are kept by their IDs: the data itself can be the same table all the time
+							local known = nil
 
-							while task.wait(30) do
-								if not (not webhook2.enabled or webhook2.url == "" or state.disconnect) then
-									local currentCache = gameApi:Cache()
-									local newBeequipLines = {}
+							local function look()
+								local owned = gameApi:Cache()
+								local now, new = {}, {}
 
-									for _, beequipLocation in ipairs({ "Case", "Storage", "Inbox" }) do
-										for _, beequip in ipairs(currentCache.Beequips[beequipLocation]) do
-											if beequip.IDs then
-												local alreadyKnown = nil
+								for _, beequipLocation in ipairs({ "Case", "Storage", "Inbox" }) do
+									for _, beequip in ipairs(owned.Beequips[beequipLocation]) do
+										if beequip.IDs then
+											local id = ""
 
-												for _, oldLocation in ipairs({ "Case", "Storage", "Inbox" }) do
-													for _, oldBeequip in ipairs(previousCache.Beequips[oldLocation]) do
-														if oldBeequip.IDs then
-															local idsMatch = true
+											for _, idPart in ipairs(beequip.IDs) do
+												id ..= tostring(idPart) .. " "
+											end
 
-															for i, idPart in ipairs(beequip.IDs) do
-																if idPart ~= oldBeequip.IDs[i] then
-																	idsMatch = false
-																	break
-																end
-															end
+											now[id] = true
 
-															if idsMatch then
-																alreadyKnown = true
-																break
-															end
-														end
-													end
-
-													if not alreadyKnown then
-														continue
-													end
-													break
-												end
-
-												if not alreadyKnown then
-													local resolvedBeequip = beequipLocation == "Case" and secureCall(beequip.FetchBeequip, beequip, currentCache) or beequip
-													table.insert(newBeequipLines, secureCall(resolvedBeequip.GetTypeDef, resolvedBeequip).DisplayName .. " - " .. math.round(beequip.Q * 5 * 10) / 10 .. " potential")
-												end
+											if known and not known[id] then
+												table.insert(new, { beequip, beequipLocation })
 											end
 										end
 									end
+								end
 
-									previousCache = currentCache
+								known = now
+								local newBeequipLines = {}
 
-									if #newBeequipLines > 0 then
-										discord.Send("Collected Beequip(s)", table.concat(newBeequipLines, "\n") .. "\nTimestamp: <t:" .. os.time() .. ":R>")
+								for _, entry in ipairs(new) do
+									local beequip = entry[1]
+									local resolvedBeequip = entry[2] == "Case" and secureCall(beequip.FetchBeequip, beequip, owned) or beequip
+									table.insert(newBeequipLines, secureCall(resolvedBeequip.GetTypeDef, resolvedBeequip).DisplayName .. " - " .. math.round(beequip.Q * 5 * 10) / 10 .. " potential")
+								end
+
+								if #newBeequipLines > 0 then
+									discord.Send("Collected Beequip(s)", table.concat(newBeequipLines, "\n") .. "\nTimestamp: <t:" .. os.time() .. ":R>")
+								end
+							end
+
+							while true do
+								if not known or (webhook2.enabled and webhook2.url ~= "" and not state.disconnect) then
+									-- (one error must not end it for good)
+									local ok, err = pcall(look)
+
+									if not ok and cfg then
+										logger.warn("Send Beequips:", err)
 									end
 								end
+
+								task.wait(30)
 							end
 						end)
 					end
@@ -80493,175 +80568,8 @@ Are you sure you want to enable it?]])
 	end
 end
 
-task.wait(2)
-
-local function decoyMain()
-	local decoyKey = string.rep(" ", 8)
-
-	local function bitCombine(operandLeft, operandRight)
-		local placeValue = 1
-		local combined = 0
-
-		while operandLeft > 0 and operandRight > 0 do
-			local leftBit = operandLeft % 2
-			local rightBit = operandRight % 2
-
-			if leftBit ~= rightBit then
-				combined += placeValue
-			end
-
-			operandLeft = (operandLeft - leftBit) / 2
-			operandRight = (operandRight - rightBit) / 2
-			placeValue *= 2
-		end
-
-		if operandLeft < operandRight then
-			operandLeft = operandRight
-		end
-
-		while operandLeft > 0 do
-			local remainingBit = operandLeft % 2
-
-			if remainingBit > 0 then
-				combined += placeValue
-			end
-
-			operandLeft = (operandLeft - remainingBit) / 2
-			placeValue *= 2
-		end
-
-		return combined
-	end
-
-	local function extractBits(sourceValue, lowBit, highBit)
-		if highBit then
-			local extracted = sourceValue / 2 ^ (lowBit - 1) % 2 ^ (highBit - 1 - (lowBit - 1) + 1)
-			return extracted - extracted % 1
-		end
-		local bitMask = 2 ^ (lowBit - 1)
-		return sourceValue % (bitMask + bitMask) >= bitMask and 1 or 0
-	end
-
-	local function readUint32()
-		local byteA, byteB, byteC, byteD = string.byte(decoyKey, 1, 4)
-		return bitCombine(byteD, 64) * 16777216 + bitCombine(byteC, 32) * 65536 + bitCombine(byteB, 16) * 256 + bitCombine(byteA, 8)
-	end
-
-	local function readDouble()
-		local lowWord = readUint32()
-		local highWord = readUint32()
-		local implicitBit = 1
-		local mantissa = extractBits(highWord, 1, 20) * 4294967296 + lowWord
-		local exponent = extractBits(highWord, 21, 31)
-		local sign = -1 ^ extractBits(highWord, 32)
-
-		if exponent ~= 0 then
-			if exponent == 2047 then
-				return mantissa == 0 and sign * 1 / 0 or sign * 0 / 0
-			end
-		else
-			if mantissa == 0 then
-				return sign * 0
-			end
-			exponent = 1
-			implicitBit = 0
-		end
-
-		return sign * 2 ^ (exponent - 1023) * (implicitBit + mantissa / 4503599627370496)
-	end
-
-	local function decoyLoop()
-		local startIndex = 1
-		local entryCount = readUint32()
-		local decodedTable, v132, v133, v134, v135, v136, v137
-
-		if not (1 <= 0) then
-			if startIndex <= entryCount then
-				while true do
-					decodedTable = {}
-
-					for i = 0, 255 do
-						v132 = bitCombine
-						decodedTable[bitCombine(readUint32(), readUint32())] = v132(readUint32(), readUint32())
-						v133 = bitCombine
-						decodedTable[bitCombine(readUint32(), readUint32())] = v133(readUint32(), readUint32())
-					end
-
-					for i = 1, readUint32() do
-						for i2 = 0, 255 do
-							v134 = readDouble() and readUint32()
-							v135 = decodedTable[readDouble()] or bitCombine(readDouble(), readDouble())
-							decodedTable[v134] = v135
-							v136 = readUint32()
-							v137 = readDouble() and readDouble()
-							decodedTable[v136] = v137
-							decodedTable[extractBits(readDouble(), readUint32())] = { readDouble(), readUint32() }
-						end
-					end
-				end
-			end
-		elseif startIndex >= entryCount then
-			while true do
-				decodedTable = {}
-
-				for i = 0, 255 do
-					v132 = bitCombine
-					decodedTable[bitCombine(readUint32(), readUint32())] = v132(readUint32(), readUint32())
-					v133 = bitCombine
-					decodedTable[bitCombine(readUint32(), readUint32())] = v133(readUint32(), readUint32())
-				end
-
-				for i = 1, readUint32() do
-					for i2 = 0, 255 do
-						v134 = readDouble() and readUint32()
-						v135 = decodedTable[readDouble()] or bitCombine(readDouble(), readDouble())
-						decodedTable[v134] = v135
-						v136 = readUint32()
-						v137 = readDouble() and readDouble()
-						decodedTable[v136] = v137
-						decodedTable[extractBits(readDouble(), readUint32())] = { readDouble(), readUint32() }
-					end
-				end
-			end
-		end
-
-		return bitCombine(readDouble(), readUint32())
-	end
-
-	while decoyLoop() do
-		decoyLoop()
-	end
-end
-
-decoyMain()
-cfg = nil
-cache = nil
-state = nil
-threadCount = nil
-secureCall = nil
-remoteData = nil
-questData = nil
-logger = nil
-monsterSpawners = nil
-gameApi = nil
-toyUse = nil
-inventory = nil
-ui = nil
-mobileToggleButton = nil
-currentField = nil
-position = nil
-currentFieldName = nil
-vector = nil
-tracked = nil
-pathNodes = nil
-pathLinks = nil
-cannonLinks = nil
-jumpLinks = nil
-handlers = nil
-buffs = nil
-handleAmuletPopup = nil
-nextMoveTime = nil
-collectObject = nil
+-- the data we got is not the one of this account
+refuse()
 
 end
 
@@ -80669,7 +80577,7 @@ startAtlas = function()
 	-- year, month, day, number of the update that day. Raise it with every update: when several copies
 	-- are started, the one with the highest number stays
 	-- edition: main and Maximus count on their own, so between these two the one that was started last stays
-	local thisCopy = { build = 26123116, edition = "main" }
+	local thisCopy = { build = 26123119, edition = "main" }
 
 	thisCopy.tell = function(message)
 		warn("Atlas: " .. message)
