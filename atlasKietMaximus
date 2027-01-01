@@ -345,6 +345,7 @@ local cfg = {
 		coolbreeze = false,
 		snowflake = false,
 		snowflakeAt = 95,
+		present = false,
 	},
 	boosters = {
 		enabled2 = false,
@@ -2191,7 +2192,7 @@ stopMovement = function()
 		state.gyro = nil
 	end
 
-	if humanoid.health ~= 0 then
+	if humanoid.Health ~= 0 then
 		local rootPart = getRootPart()
 		humanoid:MoveTo(rootPart.Position)
 		state.break1 = true
@@ -3965,6 +3966,11 @@ do
 	ImageLabel4.Parent = Frame10
 
 	TextBox.Changed:Connect(function()
+		-- the menu is being closed
+		if not state then
+			return
+		end
+
 		local searching = #TextBox.Text > 0 and TextBox.Text ~= "Search"
 
 		-- it may be one of the hidden settings that is looked for
@@ -7370,15 +7376,18 @@ do
 		if child.Name == "PlanterBulb" then
 			if child:FindFirstChild("Gui Attach") then
 				local textLabel = child["Gui Attach"]["Planter Gui"].Bar.TextLabel
+				local field = getFieldAt(child.Position)
 
-				table.insert(tracked.planters, {
-					field = getFieldAt(child.Position).Name,
-					position = child.Position,
-					name = string.match(textLabel.Text, "(.+)%s%("),
-					puffshrooms = child.PuffshroomSpores,
-					percent = child.GrowthPercent,
-					textLabel = textLabel,
-				})
+				if field then
+					table.insert(tracked.planters, {
+						field = field.Name,
+						position = child.Position,
+						name = string.match(textLabel.Text, "(.+)%s%("),
+						puffshrooms = child.PuffshroomSpores,
+						percent = child.GrowthPercent,
+						textLabel = textLabel,
+					})
+				end
 			end
 		end
 	end))
@@ -7865,7 +7874,12 @@ do
 		elseif H == "Triangle" then
 			tracked.triangulate[n] = nil
 		elseif H == "Spinner" then
-			tracked.avoid[n.Part] = nil
+			-- its part can be gone before it
+			for spot in pairs(tracked.avoid) do
+				if typeof(spot) == "Instance" and (spot.Parent == n or not spot.Parent) then
+					tracked.avoid[spot] = nil
+				end
+			end
 		elseif H == "StickBugTotem" then
 			tracked.totems[n] = nil
 		elseif H == "PollenHealthBar" then
@@ -7954,7 +7968,9 @@ do
 							end
 						end
 
-						state.dupedwait = nil
+						if state then
+							state.dupedwait = nil
+						end
 					end)
 				end
 
@@ -9182,8 +9198,11 @@ do
 		record.last = os.clock()
 		logger.warn("Could not get to", name or place, "(try " .. record.count .. ")")
 
-		-- we don't get away from here at all, or don't get home: start again at the hive
-		if record.count == 2 and getHumanoid().Health > 0 and (way.roam < 12 or name == "Hive") then
+		-- we don't get away from here at all, or don't get home: start again at the hive. Also when it goes on like
+		-- this and nothing else is done meanwhile
+		local hopeless = record.count % 6 == 0 and way.running ~= coroutine.running()
+
+		if getHumanoid().Health > 0 and (hopeless or record.count == 2 and (way.roam < 12 or name == "Hive")) then
 			logger.warn("Stuck here, resetting")
 			getHumanoid().Health = 0
 			localPlayer.CharacterAdded:Wait()
@@ -46002,7 +46021,7 @@ do
 				local questLines = { "Bear: " .. bearName }
 
 				if npc == "Polar Bear" then
-					table.insert(questLines, "Polar Power: " .. string.gsub(buffs.PolarBear.Text, "x", "") .. " <:PolarPower:1290695100439072798>")
+					table.insert(questLines, "Polar Power: " .. (buffs.PolarBear and string.gsub(buffs.PolarBear.Text, "x", "") or "0") .. " <:PolarPower:1290695100439072798>")
 				else
 					table.insert(questLines, "Total " .. bearName .. " Quests: " .. v122)
 				end
@@ -60549,22 +60568,20 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						useItems({ Skip = true, Stingers = antChallenge2, Starsaw = antChallenge3 })
 					end
 
-					local avoidMap = {}
+					local avoidMap, giants = {}, {}
 
 					for k in pairs(tracked.mobs) do
-						if not string.find(k.Name, "Ant") then
-							if string.find(k.Name, "Giant Ant") then
-								local HumanoidRootPart = k:FindFirstChild("HumanoidRootPart")
-
-								if HumanoidRootPart then
-									avoidMap[HumanoidRootPart.Position] = 25
-								end
-							end
-						else
+						if string.find(k.Name, "Ant") then
 							local HumanoidRootPart = k:FindFirstChild("HumanoidRootPart")
 
 							if HumanoidRootPart then
 								avoidMap[HumanoidRootPart.Position] = 15
+
+								-- the big ones reach further
+								if string.find(k.Name, "Giant Ant") then
+									avoidMap[HumanoidRootPart.Position] = 25
+									table.insert(giants, HumanoidRootPart.Position)
+								end
 							end
 						end
 					end
@@ -60593,6 +60610,15 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 
 					if not collectTarget(farmOptions) and (not nextMoveTime or nextMoveTime < os.clock()) then
 						local target = randomFieldPosition(farmOptions, true)
+
+						-- no room that far away from the big ones: better closer to them than to stand still
+						if not target and giants[1] then
+							for _, spot in ipairs(giants) do
+								avoidMap[spot] = 15
+							end
+
+							target = randomFieldPosition(farmOptions, true)
+						end
 
 						if not target then
 							nextMoveTime = os.clock() + 0.2
@@ -76707,7 +76733,8 @@ which bees and get all 3 targets if
 							table.insert(presentNames, present.label)
 						end
 
-						cfg.beesmas.present = cfg.beesmas.present or presentNames[1]
+						-- the names can be others in another year
+						cfg.beesmas.present = table.find(presentNames, cfg.beesmas.present) and cfg.beesmas.present or presentNames[1]
 						Beesmas.AddDropdown("Present", presentNames, nil, nil, "beesmas", "present", { Width = 300 })
 
 						controls["Auto Presents"] = Beesmas.AddSwitch("Go To Present", function(enabled)
@@ -80032,7 +80059,7 @@ Are you sure you want to enable it?]])
 									if tracked then
 										tokenFilter.StationSpawn(u)
 									else
-										return l(l)
+										return l(u)
 									end
 								end)
 
@@ -80043,7 +80070,7 @@ Are you sure you want to enable it?]])
 										tracked.precisemark[u.Id] = nil
 										tracked.marks[u.Id] = nil
 									else
-										return l(l)
+										return l(u)
 									end
 								end)
 
@@ -80577,7 +80604,7 @@ startAtlas = function()
 	-- year, month, day, number of the update that day. Raise it with every update: when several copies
 	-- are started, the one with the highest number stays
 	-- edition: main and Maximus count on their own, so between these two the one that was started last stays
-	local thisCopy = { build = 26123119, edition = "main" }
+	local thisCopy = { build = 26123120, edition = "main" }
 
 	thisCopy.tell = function(message)
 		warn("Atlas: " .. message)
