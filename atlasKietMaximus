@@ -9780,7 +9780,10 @@ do
 		end
 
 		state.break1 = nil
-		local cannon = cfg.vars.cannon and not landedOff
+		-- Blue Field Booster: on foot only, the shot from the Red Cannon misses it. 75 covers the spots climb.to tries around it
+		local booster = workspace.Toys:FindFirstChild("Blue Field Booster")
+		local walkOnly = stepLabel == "Blue Field Booster" or booster ~= nil and (to - booster.Platform.Position).Magnitude < 75
+		local cannon = cfg.vars.cannon and not landedOff and not walkOnly
 		local way = state.way
 		local path = way.plan(getRootPart().Position, to, cannon)
 
@@ -61323,6 +61326,10 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						end
 					else
 						goTo(position2, name)
+
+						if name == "Blue Field Booster" then
+							pcall(walkTo, position2, 3, 2)
+						end
 					end
 				end
 
@@ -61749,6 +61756,10 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 							end
 						else
 							goTo(position2, name)
+
+							if name == "Blue Field Booster" then
+								pcall(walkTo, position2, 3, 2)
+							end
 						end
 					end
 
@@ -66502,6 +66513,76 @@ do
 				if not popStarAura then
 					local tool_ = nil
 
+					-- Back to our own tool once no quest asks for another one. Before the quests are worked on: many of them end
+					-- this function early, and then nothing after them runs
+					if autoquest.oldtool then
+						local wanted = false
+
+						for _, questTask in ipairs(data2) do
+							wanted = wanted or questTask.Type == "Tool"
+						end
+
+						-- a short wait: the next quest of the line may ask for the same tool
+						state.tooldone = not wanted and (state.tooldone or os.clock()) or nil
+
+						if localPlayer.Character:FindFirstChild(autoquest.oldtool) and not wanted then
+							-- holding it again
+							autoquest.oldtool = false
+							state.tooldone = nil
+							saveConfig()
+						elseif state.tooldone and os.clock() - state.tooldone > 15 then
+							local oldtool, name = autoquest.oldtool, nil
+
+							for _, shop in ipairs(workspace.Shops:GetChildren()) do
+								for _, item in ipairs(shop.Items:GetChildren()) do
+									if item.Name == oldtool then
+										name = shop.Name
+										break
+									end
+								end
+							end
+
+							local open = name == "BasicShop" or name == "GummyBearShop" or name == "ProShop" and state.bees >= 10 or name == "Mountaintop" and state.bees >= 25
+								or name == "Petal Shop" and state.bees >= 35 or name == "BlueHQ" and state.bluehq or name == "RedHQ" and state.redhq
+
+							if not open or not table.find(gameApi:Cache().Collectors, oldtool) then
+								logger.warn("Can't get back to", oldtool, "by itself, equip it by hand")
+								state.tooldone = os.clock() + 300
+							else
+								questData:Status("Auto Quest: Equipping", oldtool, "(Last Tool)")
+								local ok = false
+
+								for i = 1, 4 do
+									ok = ok or pcall(function()
+										if name ~= "GummyBearShop" then
+											goTo(locations[name], name)
+										else
+											handlers["Glue Dispenser"](locations.GummyBearShop)
+										end
+									end)
+								end
+
+								if not ok then
+									-- don't hold up the quests, try again later
+									state.tooldone = os.clock() + 300
+								else
+									task.wait(0.25)
+									gameApi:Event("ItemPackageEvent", "Equip", { Type = oldtool, Category = "Collector" })
+									gameApi:CacheUpdate()
+									-- the next round sees whether we hold it, and tries again if not
+									state.tooldone = os.clock()
+
+									if name == "GummyBearShop" then
+										task.wait(0.5)
+										getHumanoid().Health = 0
+										localPlayer.CharacterAdded:Wait()
+										task.wait(1)
+									end
+								end
+							end
+						end
+					end
+
 					table.sort(data2, function(v134, v135)
 						return v134.Type == "Ant" and v135.Type == "Rage"
 					end)
@@ -67624,61 +67705,6 @@ do
 							if not (not v135 or v136 == "Red") then
 								toyUse:Do("Blue Portal")
 								error("return", 0)
-							end
-						end
-					end
-
-					if not tool_ and autoquest.oldtool then
-						if localPlayer.Character:FindFirstChild(autoquest.oldtool) then
-							-- already holding it again
-							autoquest.oldtool = false
-							saveConfig()
-						else
-							local name = nil
-							local oldtool = autoquest.oldtool
-
-							if table.find(gameApi:Cache().Collectors, oldtool) then
-								for _, child in ipairs(workspace.Shops:GetChildren()) do
-									for _, child2 in ipairs(child.Items:GetChildren()) do
-										if child2.Name == autoquest.oldtool then
-											name = child.Name
-											break
-										end
-									end
-								end
-
-								if not (not name or not (name == "BasicShop" or not ((name ~= "ProShop" or not (state.bees >= 10)) and (name ~= "Mountaintop" or not (state.bees >= 25)) and (name ~= "Petal Shop" or not (state.bees >= 35)) and (name ~= "BlueHQ" or not state.bluehq) and (name ~= "RedHQ" or not state.redhq) and name ~= "GummyBearShop"))) then
-									questData:Status("Auto Quest: Equipping", autoquest.oldtool, "(Last Tool)")
-									local ok = nil
-
-									for i = 1, 4 do
-										ok = ok or pcall(function()
-											if name ~= "GummyBearShop" then
-												goTo(locations[name], name)
-											else
-												handlers["Glue Dispenser"](locations.GummyBearShop)
-											end
-										end)
-									end
-
-									if not ok then
-										task.wait(1)
-										error("return", 0)
-									end
-
-									task.wait(0.25)
-									gameApi:Event("ItemPackageEvent", "Equip", { Type = autoquest.oldtool, Category = "Collector" })
-									gameApi:CacheUpdate()
-									autoquest.oldtool = false
-									saveConfig()
-
-									if name == "GummyBearShop" then
-										task.wait(0.5)
-										getHumanoid().Health = 0
-										localPlayer.CharacterAdded:Wait()
-										task.wait(1)
-									end
-								end
 							end
 						end
 					end
@@ -80604,7 +80630,7 @@ startAtlas = function()
 	-- year, month, day, number of the update that day. Raise it with every update: when several copies
 	-- are started, the one with the highest number stays
 	-- edition: main and Maximus count on their own, so between these two the one that was started last stays
-	local thisCopy = { build = 26123120, edition = "main" }
+	local thisCopy = { build = 27010201, edition = "main" }
 
 	thisCopy.tell = function(message)
 		warn("Atlas: " .. message)
